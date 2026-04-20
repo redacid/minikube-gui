@@ -93,12 +93,17 @@ install-minikube:
 	make @check_current_context
 	make @deploy-patched-ingress-dns
 	#minikube -p $(MINIKUBE_CONTEXT) addons enable ingress-dns
-	minikube -p $(MINIKUBE_CONTEXT) addons enable metrics-server
+	#minikube -p $(MINIKUBE_CONTEXT) addons enable metrics-server
 	minikube -p $(MINIKUBE_CONTEXT) addons enable default-storageclass
 	minikube -p $(MINIKUBE_CONTEXT) addons enable volumesnapshots
 	minikube -p $(MINIKUBE_CONTEXT) addons enable csi-hostpath-driver
 	minikube -p $(MINIKUBE_CONTEXT) addons enable storage-provisioner
 	minikube -p $(MINIKUBE_CONTEXT) ip
+
+deploy-metrics-server:
+	kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+	#kubectl -n kube-system patch deployment metrics-server --type='json' -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
+	#helm install kube-prometheus oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
 
 @check_current_context:
 	@until [ `kubectl config current-context 2>/dev/null || echo "None"` == "$(MINIKUBE_CONTEXT)" ]; do echo "Current context not $(MINIKUBE_CONTEXT)"; sleep 1; done

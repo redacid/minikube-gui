@@ -40,4 +40,12 @@ make minikube-destroy
 
 
 
+```shell
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo update
+helm install prometheus \
+  --create-namespace \
+  --namespace monitoring \
+  prometheus-community/kube-prometheus-stack
+```
 
