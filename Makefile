@@ -4,11 +4,11 @@ SHELL := /bin/bash
 #DEBUG := --debug
 #VERBOSE := --verbose
 
-MINIKUBE_KUBERNETES_VERSION ?= 1.32.0
+MINIKUBE_KUBERNETES_VERSION ?= 1.35.0
 MINIKUBE_NODES ?= 1
 MINIKUBE_MEMORY ?= 4G
 MINIKUBE_CPUS ?= 4
-MINIKUBE_DOMAIN_NAMES ?= minikube local.domain
+MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test
 MINIKUBE_CONTEXT := minikube-$(MINIKUBE_KUBERNETES_VERSION)
 MINIKUBE_SA_NAME := redacid
 MINIKUBE_SA_TOKEN_DURATION := 8760h
@@ -28,12 +28,14 @@ all: help
 ## Minikube version
 minikube-version:
 	minikube version
+	minikube addons list
+
+## Minikube status
+minikube-status:
+	minikube status -p $(MINIKUBE_CONTEXT)
 
 ## First start minikube cluster
-minikube-deploy: @minikube-first-start @minikube-enable-addons @update-resolver
-
-## Destroy minikube cluster
-minikube-destroy: @minikube-delete
+minikube-deploy: @minikube-first-start @minikube-enable-addons @update-resolver @add-storage-classes deploy-metrics-server
 
 ## Start stopped minikube cluster
 minikube-start:
@@ -43,18 +45,25 @@ minikube-start:
 minikube-stop:
 	minikube stop -p $(MINIKUBE_CONTEXT)
 
+## Destroy minikube cluster
+minikube-destroy: @minikube-delete
+
+## Add minikube Node
 minikube-add-node:
 	minikube -p $(MINIKUBE_CONTEXT) node add
 
+## Delete last added minikube Node
 minikube-delete-last-node:
 	minikube -p $(MINIKUBE_CONTEXT) node delete $(shell minikube -p $(MINIKUBE_CONTEXT) node list | egrep "$(MINIKUBE_CONTEXT)-m[0-9]" | awk '{printf("%s\n",$$1)}' | sort -r | head -n 1)
 
+## Create service account
 create-service-account:
 	make @check_current_context
 	kubectl create serviceaccount $(MINIKUBE_SA_NAME) -n kube-system
 	kubectl create clusterrolebinding $(MINIKUBE_SA_NAME)-cluster-admin-crb  --clusterrole=cluster-admin --serviceaccount=kube-system:$(MINIKUBE_SA_NAME)
 	kubectl create token $(MINIKUBE_SA_NAME) --duration=$(MINIKUBE_SA_TOKEN_DURATION) -n kube-system > sa-token.txt
 
+## Minikube cluster api request
 curl-api:
 	make @check_current_context
 	@curl $(shell kubectl config view --minify --output jsonpath="{.clusters[*].cluster.server}")/apis/networking.k8s.io/v1/ingresses --silent \
@@ -100,9 +109,15 @@ install-minikube:
 	minikube -p $(MINIKUBE_CONTEXT) addons enable storage-provisioner
 	minikube -p $(MINIKUBE_CONTEXT) ip
 
+@add-storage-classes:
+	@make @check_current_context
+	kubectl apply -f ./efs-sc.yaml
+	kubectl apply -f ./gp3-sc.yaml
+
 deploy-metrics-server:
+	make @check_current_context
 	kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-	#kubectl -n kube-system patch deployment metrics-server --type='json' -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
+	kubectl -n kube-system patch deployment metrics-server --type='json' -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
 	#helm install kube-prometheus oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
 
 @check_current_context:
@@ -133,7 +148,7 @@ deploy-metrics-server:
 		sudo unlink /etc/resolv.conf || exit 0
 		sleep 5
 		echo "Add nameserver(dnsmasq) to resolv.conf"
-		echo "nameserver $(shell sudo netstat -tlnp | grep dnsmasq | awk '{printf "%s",$$4}' | cut -d ":" -f1 | head -n 1)" \
+		echo "nameserver $(shell sudo netstat -tlnp | grep dnsmasq | grep '127.0' | awk '{printf "%s",$$4}' | cut -d ":" -f1 | head -n 1)" \
 		| sudo tee /etc/resolv.conf > /dev/null
 	@else
 		echo "MINIKUBE $(MINIKUBE_CONTEXT) NOT STARTED!!"
