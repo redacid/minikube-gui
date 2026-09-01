@@ -49,3 +49,18 @@ helm install prometheus \
   prometheus-community/kube-prometheus-stack
 ```
 
+```shell
+kubectl delete -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+```
+
+
+
+```text
+✨  Automatically selected the docker driver. Other choices: kvm2, vmware, none, ssh
+❗  Starting v1.39.0, minikube will default to "containerd" container runtime. See #21973 for more info.
+❗  For an improved experience it's recommended to use Docker Engine instead of Docker Desktop.
+Docker Engine installation instructions: https://docs.docker.com/engine/install/#server
+📌  Using Docker driver with root privileges
+👍  Starting "minikube-1.35.0" primary control-plane node in "minikube-1.35.0" cluster
+🚜  Pulling base image v0.0.50 ...
+```

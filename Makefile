@@ -5,11 +5,12 @@ SHELL := /bin/bash
 #VERBOSE := --verbose
 
 MINIKUBE_KUBERNETES_VERSION ?= 1.35.0
-MINIKUBE_NODES ?= 1
-MINIKUBE_MEMORY ?= 4G
+#MINIKUBE_NODES ?= 1
+MINIKUBE_MEMORY ?= 7833M
 MINIKUBE_CPUS ?= 4
-MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test
-MINIKUBE_CONTEXT := minikube-$(MINIKUBE_KUBERNETES_VERSION)
+MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test minikube.org
+MINIKUBE_CONTEXT := minikube
+#-$(MINIKUBE_KUBERNETES_VERSION)
 MINIKUBE_SA_NAME := redacid
 MINIKUBE_SA_TOKEN_DURATION := 8760h
 
@@ -25,11 +26,13 @@ TARGET_MAX_CHAR_NUM = 30
 
 all: help
 
+.PHONY: minikube-version
 ## Minikube version
 minikube-version:
 	minikube version
 	minikube addons list
 
+.PHONY: minikube-status
 ## Minikube status
 minikube-status:
 	minikube status -p $(MINIKUBE_CONTEXT)
@@ -89,9 +92,9 @@ install-minikube:
 @deploy-patched-ingress-dns:
 	kubectl apply -f minikube-ingress-dns.yaml
 
+#		--nodes=$(MINIKUBE_NODES)
 @minikube-first-start:
 	minikube start -p $(MINIKUBE_CONTEXT) \
-		--nodes=$(MINIKUBE_NODES) \
 		--memory=$(MINIKUBE_MEMORY) \
 		--cpus=$(MINIKUBE_CPUS) \
 		--kubernetes-version=$(MINIKUBE_KUBERNETES_VERSION) \
