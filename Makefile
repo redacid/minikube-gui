@@ -4,10 +4,14 @@ SHELL := /bin/bash
 #DEBUG := --debug
 #VERBOSE := --verbose
 
-MINIKUBE_KUBERNETES_VERSION ?= 1.35.0
-#MINIKUBE_NODES ?= 1
-MINIKUBE_MEMORY ?= 7833M
-MINIKUBE_CPUS ?= 4
+MINIKUBE_KUBERNETES_VERSION := 1.35.0
+#MINIKUBE_NODES := 1
+MINIKUBE_MEMORY := 7833M
+MINIKUBE_CPUS := 4
+MINIKUBE_DRIVER := docker
+MINIKUBE_CRI := containerd
+MINIKUBE_CNI := calico
+MINIKUBE_PARAMS := --mount-string="/var/run/docker.sock:/var/run/docker.sock" --mount
 MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test minikube.org
 MINIKUBE_CONTEXT := minikube
 #-$(MINIKUBE_KUBERNETES_VERSION)
@@ -59,6 +63,12 @@ minikube-add-node:
 minikube-delete-last-node:
 	minikube -p $(MINIKUBE_CONTEXT) node delete $(shell minikube -p $(MINIKUBE_CONTEXT) node list | egrep "$(MINIKUBE_CONTEXT)-m[0-9]" | awk '{printf("%s\n",$$1)}' | sort -r | head -n 1)
 
+minikube-install-pkg:
+	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube "sudo apt update && sudo apt install -y open-iscsi nfs-common"
+
+minikube-shell:
+	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube
+
 ## Create service account
 create-service-account:
 	make @check_current_context
@@ -98,7 +108,10 @@ install-minikube:
 		--memory=$(MINIKUBE_MEMORY) \
 		--cpus=$(MINIKUBE_CPUS) \
 		--kubernetes-version=$(MINIKUBE_KUBERNETES_VERSION) \
-		--cni calico
+		--cni=$(MINIKUBE_CNI) \
+		--driver=$(MINIKUBE_DRIVER) \
+		--container-runtime=$(MINIKUBE_CRI) \
+		$(MINIKUBE_PARAMS) \
 
 @minikube-enable-addons:
 	minikube -p $(MINIKUBE_CONTEXT) addons enable ingress
