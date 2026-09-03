@@ -64,3 +64,40 @@ Docker Engine installation instructions: https://docs.docker.com/engine/install/
 👍  Starting "minikube-1.35.0" primary control-plane node in "minikube-1.35.0" cluster
 🚜  Pulling base image v0.0.50 ...
 ```
+
+
+https://minikube.sigs.k8s.io/docs/contrib/building/iso/
+
+```text
+/home/redacid/ProjectsOriginal/minikube/deploy/iso/minikube-iso/board/minikube/x86_64/grub.cfg
+
+set default="0"
+set timeout="0"
+
+menuentry "Buildroot" {
+  linux /boot/bzimage console=tty0 rw net.ifnames=0 biosdevname=0 # kernel
+  initrd /boot/initrd # rootfs
+}
+```
+
+```text
+/home/redacid/ProjectsOriginal/minikube/deploy/iso/minikube-iso/board/minikube/x86_64/isolinux.cfg
+
+default 1
+label 1
+      kernel /boot/bzImage
+      initrd /boot/initrd
+      append root=/dev/sr0 loglevel=3 console=ttyS0 noembed nomodeset norestore waitusb=10 random.trust_cpu=on hw_rng_model=virtio systemd.legacy_systemd_cgroup_controller=yes net.ifnames=0 biosdevname=0
+
+
+```
+
+```shell
+GIT_TERMINAL_PROMPT=1 make buildroot
+```
+```shell
+make iso-menuconfig-x86_64
+```
+```shell
+make minikube-iso-x86_64
+```

@@ -8,10 +8,15 @@ MINIKUBE_KUBERNETES_VERSION := 1.35.0
 #MINIKUBE_NODES := 1
 MINIKUBE_MEMORY := 7833M
 MINIKUBE_CPUS := 4
-MINIKUBE_DRIVER := docker
-MINIKUBE_CRI := containerd
-MINIKUBE_CNI := calico
-MINIKUBE_PARAMS := --mount-string="/var/run/docker.sock:/var/run/docker.sock" --mount
+## Driver is one of: virtualbox, kvm2, qemu2, qemu, vmware, none, docker, podman, ssh (defaults to auto-detect)
+## for kvm2 On host: sudo apt install qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils virt-manager
+MINIKUBE_DRIVER := kvm2
+MINIKUBE_CRI := --container-runtime=containerd
+## CNI plug-in to use. Valid options: auto, bridge, calico, cilium, flannel, kindnet, or path to a CNI manifest
+MINIKUBE_CNI := flannel
+#MINIKUBE_PARAMS := --mount-string="/var/run/docker.sock:/var/run/docker.sock" --mount --disk-size=10g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
+MINIKUBE_PARAMS := --disk-size=50g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
+#MINIKUBE_PARAMS := --disk-size=10g
 MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test minikube.org
 MINIKUBE_CONTEXT := minikube
 #-$(MINIKUBE_KUBERNETES_VERSION)
@@ -64,7 +69,7 @@ minikube-delete-last-node:
 	minikube -p $(MINIKUBE_CONTEXT) node delete $(shell minikube -p $(MINIKUBE_CONTEXT) node list | egrep "$(MINIKUBE_CONTEXT)-m[0-9]" | awk '{printf("%s\n",$$1)}' | sort -r | head -n 1)
 
 minikube-install-pkg:
-	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube "sudo apt update && sudo apt install -y open-iscsi nfs-common"
+	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube "sudo apt update && sudo apt install -y open-iscsi nfs-common cryptsetup"
 
 minikube-shell:
 	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube
@@ -110,7 +115,7 @@ install-minikube:
 		--kubernetes-version=$(MINIKUBE_KUBERNETES_VERSION) \
 		--cni=$(MINIKUBE_CNI) \
 		--driver=$(MINIKUBE_DRIVER) \
-		--container-runtime=$(MINIKUBE_CRI) \
+		$(MINIKUBE_CRI) \
 		$(MINIKUBE_PARAMS) \
 
 @minikube-enable-addons:
