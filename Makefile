@@ -16,6 +16,7 @@ MINIKUBE_CRI := --container-runtime=containerd
 MINIKUBE_CNI := flannel
 #MINIKUBE_PARAMS := --mount-string="/var/run/docker.sock:/var/run/docker.sock" --mount --disk-size=10g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
 MINIKUBE_PARAMS := --disk-size=50g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
+#MINIKUBE_PARAMS := --disk-size=50g --iso-url=file:///home/redacid/Projects/minikube-iscsi-amd64.iso
 #MINIKUBE_PARAMS := --disk-size=10g
 MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test minikube.org
 MINIKUBE_CONTEXT := minikube
