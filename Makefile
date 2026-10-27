@@ -6,8 +6,8 @@ SHELL := /bin/bash
 
 MINIKUBE_KUBERNETES_VERSION := 1.35.0
 #MINIKUBE_NODES := 1
-MINIKUBE_MEMORY := 7833M
-MINIKUBE_CPUS := 4
+MINIKUBE_MEMORY := 16G
+MINIKUBE_CPUS := 8
 ## Driver is one of: virtualbox, kvm2, qemu2, qemu, vmware, none, docker, podman, ssh (defaults to auto-detect)
 ## for kvm2 On host: sudo apt install qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils virt-manager
 MINIKUBE_DRIVER := kvm2
@@ -15,7 +15,7 @@ MINIKUBE_CRI := --container-runtime=containerd
 ## CNI plug-in to use. Valid options: auto, bridge, calico, cilium, flannel, kindnet, or path to a CNI manifest
 MINIKUBE_CNI := flannel
 #MINIKUBE_PARAMS := --mount-string="/var/run/docker.sock:/var/run/docker.sock" --mount --disk-size=10g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
-MINIKUBE_PARAMS := --disk-size=50g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
+MINIKUBE_PARAMS := --disk-size=70g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
 #MINIKUBE_PARAMS := --disk-size=50g --iso-url=file:///home/redacid/Projects/minikube-iscsi-amd64.iso
 #MINIKUBE_PARAMS := --disk-size=10g
 MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test minikube.org
