@@ -20,10 +20,10 @@ The first of these that exists is used:
 
 1. the file given with `--config`
 2. `~/.config/mkctl/config.toml`, where **Save** writes
-3. `mkctl.toml` in the current folder, for settings a team keeps in its own project
-4. built-in defaults
+3. built-in defaults
 
-They are not merged: once you save your own settings, `mkctl.toml` is no longer read. `mkctl config` prints the result.
+They are not merged. `mkctl config` prints the result. A file in the current folder is never read by itself; for settings a
+team keeps in its own project, name it: `mkctl --config mkctl.toml gui`.
 
 - Start parameters apply when a cluster is deployed. An existing cluster keeps the ones it was created with.
 - `minikube start` flags that have no field go into "Other minikube start arguments".

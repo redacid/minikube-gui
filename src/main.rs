@@ -30,7 +30,7 @@ use std::sync::Arc;
 #[derive(Parser)]
 #[command(version, arg_required_else_help = true)]
 struct Cli {
-    /// Config file [default: ~/.config/mkctl/config.toml, then ./mkctl.toml]
+    /// Config file [default: ~/.config/mkctl/config.toml]
     #[arg(short, long, global = true)]
     config: Option<PathBuf>,
     /// Do not ask for confirmation

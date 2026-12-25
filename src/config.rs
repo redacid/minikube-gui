@@ -78,11 +78,10 @@ pub fn is_dns_name(s: &str) -> bool {
 }
 
 impl Config {
-    /// Explicit path, else the user's own settings, else `./mkctl.toml`, else defaults.
+    /// Explicit path, else the user's own settings, else defaults. Never a file in the current folder:
+    /// it may come from someone else, and the settings choose the VM image and the programs to run.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
-        let path = explicit
-            .map(Path::to_path_buf)
-            .or_else(|| [user_path(), Some("mkctl.toml".into())].into_iter().flatten().find(|p| p.exists()));
+        let path = explicit.map(Path::to_path_buf).or_else(|| user_path().filter(|p| p.exists()));
         let Some(path) = path else { return Ok(Self::default()) };
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", crate::tools::short(&path)))?;
         Self::parse(&text).with_context(|| format!("in {}", crate::tools::short(&path)))
