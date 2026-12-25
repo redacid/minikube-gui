@@ -1,5 +1,5 @@
 # The documentation site: `make site`, or `make site-serve` while writing.
-# Besides Docs, packaging/site/pages.py makes pages from README.md and CHANGELOG.md.
+# Besides Docs, packaging/site/pages.py makes pages from README.md and CHANGELOG.md. mkdocs.uk.yml is the Ukrainian site.
 site_name: mkctl
 site_description: A local Kubernetes cluster without memorizing minikube flags
 site_url: https://redacid.github.io/minikube-gui/
@@ -8,6 +8,7 @@ repo_name: redacid/minikube-gui
 edit_uri: ""
 copyright: MIT license
 docs_dir: Docs
+exclude_docs: /uk/
 site_dir: target/site
 watch: [README.md, CHANGELOG.md, packaging/site]
 hooks: [packaging/site/pages.py]
@@ -16,14 +17,37 @@ extra_css: [assets/site.css]
 nav:
   - Home: index.md
   - Get started: start.md
-  - Guide: guide.md
-  - Development:
-      - Build and release: development.md
+  - Guide:
+      - Window, text interface, commands: interfaces.md
+      - Cluster and nodes: cluster.md
+      - Addons, storage, images: components.md
+      - Host DNS: dns.md
+      - kubectl and minikube: tools.md
       - Patched VM images: minikube-iso.md
+  - Reference:
+      - Settings: settings.md
+      - Commands: commands.md
+      - Troubleshooting: troubleshooting.md
+  - Development:
+      - Build and test: development.md
+      - Releases: releases.md
   - Changelog: changelog.md
+
+extra:
+  alternate:
+    - {name: English, link: /minikube-gui/, lang: en}
+    - {name: Українська, link: /minikube-gui/uk/, lang: uk}
+  hero:
+    title: Local Kubernetes,
+    accent: no flags to memorize
+    text: Create a minikube cluster, watch it and change it from a window, a text interface or the command line.
+    start: Get started
+    download: Download
+    shot: "The cluster page: state, load and all actions"
 
 theme:
   name: material
+  language: en
   custom_dir: packaging/site/theme
   favicon: assets/icon.svg
   logo: assets/icon.svg
@@ -56,17 +80,20 @@ theme:
     - toc.integrate
 
 plugins:
-  - search
+  search: {}
   # Fonts are served from the site itself: visitors make no requests to Google.
-  - privacy: {cache_dir: target/site-cache}
-  - glightbox
+  privacy: {cache_dir: target/site-cache}
+  glightbox: {}
 
 markdown_extensions:
   - admonition
   - attr_list
   - md_in_html
   - tables
-  - toc: {permalink: true}
+  - toc:
+      permalink: true
+      # The same anchors as on GitHub, also for headings in Ukrainian.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify {kwds: {case: lower}}
   - pymdownx.details
   - pymdownx.highlight
   - pymdownx.superfences

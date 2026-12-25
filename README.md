@@ -1,5 +1,7 @@
 # mkctl
 
+**English** · [Українська](README.uk.md)
+
 **A local Kubernetes cluster without memorizing `minikube` flags.** Create it, watch it and change it from a window, a
 text interface or the command line.
 
@@ -34,19 +36,7 @@ sudo dnf install ./mkctl-*.x86_64.rpm     # Fedora
 For other systems there is a `tar.gz` with the binary alone. `SHA256SUMS` has the checksums. If there is no release yet,
 [build a package](#build-a-package).
 
-<details>
-<summary>Programs mkctl uses</summary>
-
-| Program | Needed for |
-|---|---|
-| `minikube`, `kubectl` | everything; `mkctl install` downloads both |
-| `curl` | downloading them |
-| libvirt and KVM | the default `kvm2` driver |
-| NetworkManager, `dnsmasq-base` | host DNS |
-| `growpart` (`cloud-guest-utils`), `e2fsprogs` | growing the VM disk |
-| Docker | copying local images into the cluster; optional |
-
-</details>
+[Get started](Docs/start.md#requirements) lists the programs it needs, such as libvirt for the default `kvm2` driver.
 
 ## Quick start
 
@@ -65,7 +55,7 @@ mkctl deploy
 mkctl status
 ```
 
-If a step fails, fix the cause and run the remaining steps one by one: each is also an action of its own.
+[Get started](Docs/start.md) goes on from here to the first application in the browser. `mkctl --help` lists the commands.
 
 ## A closer look
 
@@ -101,39 +91,23 @@ Nothing runs until you confirm.
 
 </details>
 
-## Commands
-
-| Command | What it does |
-|---|---|
-| `mkctl status` | State of the cluster, and where it differs from the settings |
-| `mkctl deploy`, `start`, `stop`, `destroy` | Create, start, stop or delete the cluster |
-| `mkctl node list`, `node add`, `node remove NAME` | Nodes and their resources |
-| `mkctl image list`, `pull`, `load`, `load-archive`, `remove`, `prune` | Images in the cluster |
-| `mkctl addons` | Enable the selected addons, disable the rest (`--list` only shows them) |
-| `mkctl storage`, `metrics` | Apply the storage classes (`--list` only shows them); install metrics-server |
-| `mkctl dns setup`, `dns restore` | Point host DNS at the cluster, or undo it |
-| `mkctl token`, `api-check` | Create an admin token; test the API with it |
-| `mkctl disk-extend` | Grow the VM disk |
-| `mkctl install` | Install `kubectl` and `minikube` |
-| `mkctl shell`, `config` | Shell in the VM; print the settings in effect |
-
-`mkctl COMMAND --help` lists the options. `-y` skips the confirmation.
-
-## Troubleshooting
-
-| Symptom | What to do |
-|---|---|
-| Deploy says the profile already exists | `mkctl start`, or `mkctl destroy` to begin again |
-| A warning that DNS points to an address that is not a node | The cluster was recreated: `mkctl dns setup` |
-| The host resolves no names after DNS setup | `mkctl dns restore` |
-| Adding a node ends with "didn't return IP" | Delete that node and add it again |
-| No CPU and memory figures | `mkctl metrics`, then wait a minute |
-| A new `kubectl` version is not used | `mkctl install --list` shows which copy comes first |
-
 ## Documentation
 
-- [Guide](Docs/guide.md): settings, nodes, images, addons, host DNS, storage classes, VM disk, monitoring
-- [Patched VM images](Docs/minikube-iso.md) for Longhorn and KubeVirt, and how to build your own
+Also as a [site](https://redacid.github.io/minikube-gui/) with search.
+
+| Page | What is in it |
+|---|---|
+| [Get started](Docs/start.md) | Requirements, installation, the first cluster and application |
+| [Window, text interface, commands](Docs/interfaces.md) | How the three interfaces work, all keys, scripts |
+| [Cluster and nodes](Docs/cluster.md) | Deploy, state, nodes, disk, access, several clusters |
+| [Addons, storage, images](Docs/components.md) | Addons, storage classes and which volumes survive a restart, metrics, images |
+| [Host DNS](Docs/dns.md) | How `app.minikube` opens in the browser, what changes on the computer |
+| [kubectl and minikube](Docs/tools.md) | Versions, folders, which copy is used |
+| [Settings](Docs/settings.md) | Every setting and its key in the file |
+| [Commands](Docs/commands.md) | Every command and option |
+| [Troubleshooting](Docs/troubleshooting.md) | Symptoms and what to do, what `mkctl` changes on the computer |
+| [Patched VM images](Docs/minikube-iso.md) | For Longhorn and KubeVirt, and how to build your own |
+| [Releases](Docs/releases.md) | For maintainers: publishing `mkctl` and the images |
 
 ## Development
 
@@ -158,8 +132,11 @@ make run                      # the same with an optimized build
 make check                    # linter and tests
 make packages                 # deb and rpm in target/dist
 make site                     # this documentation as a site in target/site (MkDocs, needs Python 3.11+)
-make site-serve               # the same at http://127.0.0.1:8000, updated while you write
+make site-serve               # the same at http://127.0.0.1:8000, updated while you write (SITE=mkdocs.uk.yml: Ukrainian)
 ```
+
+The documentation is in two languages: change a page in `Docs` and its translation in `Docs/uk` together, and `README.md`
+with `README.uk.md`. The tests check that both describe every setting and command.
 
 The patched ingress DNS is built from [build-ingress-dns](build-ingress-dns) and published to GitHub Packages. Its image
 is a build setting, `MKCTL_DNS_IMAGE` in [.cargo/config.toml](.cargo/config.toml). Change it there, or for one build:
@@ -170,20 +147,13 @@ Pages.
 
 ### Release a version
 
-From an up-to-date `main` without uncommitted changes:
-
 ```sh
 make changelog               # what the release notes will say
-make release                 # 0.1.0 -> 0.1.1; BUMP=minor and BUMP=major raise the other parts
-make release NEW=1.0.0       # or name the version
+make release                 # publishes 0.1.0 -> 0.1.1; BUMP=minor, BUMP=major or NEW=1.0.0 choose another version
 ```
 
-This runs the checks, raises the version, adds the notes to [CHANGELOG.md](CHANGELOG.md), then commits, tags and pushes to
-`origin` (`REMOTE=name` for another). GitHub Actions build the packages and publish them with these notes. To edit the notes
-first, go step by step: `make bump`, change the file, `git commit -a --amend`, `make tag push-tag`.
-
-The notes are the subjects of the commits since the last tag. The first word chooses the group: "Add", "Fix", "Remove",
-anything else is a change; `feat:` and `fix:` work too. `docs:`, `ci:`, `test:`, `style:` and `chore:` are left out.
+[Releases](Docs/releases.md) has the details: which version to choose, editing the notes, the VM and DNS images, and what to
+do when a release fails.
 
 [AGENTS.md](AGENTS.md) describes the code and its rules, for people and coding agents alike. The Makefile that `mkctl`
 replaced is in the `legacy-makefile` branch.

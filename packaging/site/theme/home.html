@@ -4,13 +4,13 @@
   {{ super() }}
   <section class="hero">
     <div class="hero__text">
-      <h1>Local Kubernetes,<br><em>no flags to memorize</em></h1>
-      <p>Create a minikube cluster, watch it and change it from a window, a text interface or the command line.</p>
-      <a class="md-button md-button--primary" href="{{ 'start/' | url }}">Get started</a>
-      <a class="md-button" href="{{ config.repo_url }}/releases">Download</a>
+      <h1>{{ config.extra.hero.title }}<br><em>{{ config.extra.hero.accent }}</em></h1>
+      <p>{{ config.extra.hero.text }}</p>
+      <a class="md-button md-button--primary" href="{{ 'start/' | url }}">{{ config.extra.hero.start }}</a>
+      <a class="md-button" href="{{ config.repo_url }}/releases">{{ config.extra.hero.download }}</a>
     </div>
     <img class="hero__shot" src="{{ 'images/cluster.png' | url }}" width="1180" height="780"
-      alt="The cluster page: state, load and all actions">
+      alt="{{ config.extra.hero.shot }}">
   </section>
 {% endblock %}
 

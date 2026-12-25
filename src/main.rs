@@ -407,4 +407,33 @@ mod tests {
     fn cli_definition_is_consistent() {
         <super::Cli as clap::CommandFactory>::command().debug_assert();
     }
+
+    /// Every setting, command and option is described, in both languages.
+    #[test]
+    fn documentation_is_complete() {
+        fn names(cmd: &clap::Command, path: &str, out: &mut Vec<String>) {
+            for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
+                let path = format!("{path} {}", sub.get_name());
+                if !sub.has_subcommands() {
+                    out.push(format!("`{path}"));
+                }
+                out.extend(sub.get_arguments().filter_map(|a| a.get_long()).map(|a| format!("--{a}")));
+                names(sub, &path, out);
+            }
+        }
+        let mut commands = vec![];
+        names(&<super::Cli as clap::CommandFactory>::command(), "mkctl", &mut commands);
+        let config = serde_json::to_value(super::Config::default()).unwrap();
+        let fields = super::settings::GROUPS.iter().flat_map(|g| g.fields).map(|f| f.key);
+        let settings: Vec<_> =
+            fields.map(|key| if config.get(key).is_some() { format!("`{key}`") } else { format!("`flags.{key}`") }).collect();
+        for dir in ["Docs", "Docs/uk"] {
+            for (page, names) in [("commands.md", &commands), ("settings.md", &settings)] {
+                let path = format!("{}/{dir}/{page}", env!("CARGO_MANIFEST_DIR"));
+                let text = std::fs::read_to_string(&path).unwrap();
+                let missing: Vec<_> = names.iter().filter(|n| !text.contains(n.as_str())).collect();
+                assert!(missing.is_empty(), "{dir}/{page} does not mention {missing:?}");
+            }
+        }
+    }
 }

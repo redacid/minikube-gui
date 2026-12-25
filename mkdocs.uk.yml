@@ -1,0 +1,43 @@
+# The Ukrainian site, a folder of the English one. Only what differs from mkdocs.yml.
+INHERIT: mkdocs.yml
+site_description: Локальний кластер Kubernetes без вивчення прапорців minikube
+site_url: https://redacid.github.io/minikube-gui/uk/
+copyright: Ліцензія MIT
+docs_dir: Docs/uk
+site_dir: target/site/uk
+watch: [README.uk.md, CHANGELOG.md, Docs/images, packaging/site]
+
+nav:
+  - Головна: index.md
+  - Початок роботи: start.md
+  - Посібник:
+      - Вікно, текстовий інтерфейс, команди: interfaces.md
+      - Кластер і ноди: cluster.md
+      - Розширення, сховища, образи: components.md
+      - DNS комп'ютера: dns.md
+      - kubectl і minikube: tools.md
+      - Доповнені образи VM: minikube-iso.md
+  - Довідник:
+      - Налаштування: settings.md
+      - Команди: commands.md
+      - Усунення проблем: troubleshooting.md
+  - Розробка:
+      - Збірка й тести: development.md
+      - Релізи: releases.md
+  - Зміни: changelog.md
+
+extra:
+  hero:
+    title: Локальний Kubernetes,
+    accent: без зубріння прапорців
+    text: Створюйте кластер minikube, стежте за ним і змінюйте його з вікна, текстового інтерфейсу чи командного рядка.
+    start: Почати
+    download: Завантажити
+    shot: "Сторінка кластера: стан, навантаження та всі дії"
+
+theme:
+  language: uk
+
+plugins:
+  # The search has no Ukrainian: its English rules would throw away every word in Cyrillic.
+  search: {pipeline: [], separator: '[\s\-.,:;!?=«»()\[\]"/`]+'}

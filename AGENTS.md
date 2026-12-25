@@ -26,7 +26,7 @@ make check                            # clippy with warnings as errors, then tes
 cargo test NAME                       # one test
 make dev ARGS="node list"             # run a debug build
 make packages                         # deb and rpm
-make site                             # README.md and Docs as a site; fails on a broken link
+make site                             # README.md and Docs as a site in both languages; fails on a broken link
 ```
 
 Tests need no cluster, network or display.
@@ -54,7 +54,8 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
 | `packaging/` | deb script, rpm spec, menu entry |
-| `mkdocs.yml`, `packaging/site/` | The site: theme, landing page, and `pages.py`, which makes pages from sections of README.md. Renaming a section there means changing `pages.py` |
+| `Docs/`, `Docs/uk/` | Documentation in English and Ukrainian, with the same file names. A test checks that both name every setting and command |
+| `mkdocs.yml`, `mkdocs.uk.yml`, `packaging/site/` | The site, one build for each language: theme, landing page, and `pages.py`, which makes pages from sections of README.md and README.uk.md. Renaming a section there means changing `pages.py` |
 | `CHANGELOG.md`, `packaging/changelog.sh` | Release notes, written from commit subjects by `make release` |
 | `.cargo/config.toml` | Build settings: the image of the patched DNS |
 | `.github/workflows/` | CI, the DNS image, release on a `v*` tag, GitHub Pages. They only call `make` targets |
@@ -80,12 +81,15 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - Keep the three interfaces equal in what they can do.
 - A commit subject becomes a line of the release notes: write it for the user, starting with Add, Fix, Remove or Change. Prefix
   what users do not notice with `docs:`, `ci:`, `test:`, `style:` or `chore:`.
+- In the Makefile each target has its own `.PHONY` line right above it, below the `##` line that `make help` shows. `##@`
+  starts a group of that help. When a target of a release changes, update `Docs/releases.md`.
 - Do not add a dependency for what the standard library or an existing one does.
-- Interface text and comments are in English. Comments explain why, not what.
+- Interface text and comments are in English; only the documentation is translated. Comments explain why, not what.
 - The application is for everyone: no paths, names or domains of one developer in code, defaults or documents. Show paths
   with `tools::short`.
 - What `plan.rs` says must match what `ops.rs` does. Share the decision (`ops::addon_changes`, `storage::steps`) or change both.
-- Update `Docs/guide.md`, and README.md for what it mentions, when behavior changes. README.md is the overview.
+- Update the pages in `Docs`, and README.md for what it mentions, when behavior changes. README.md is the overview. Every
+  page has a Ukrainian translation, `Docs/uk` and README.uk.md: change both. Names of buttons and fields stay in English there.
 - Pictures in `Docs/images` show a temporary cluster named `demo`. Never publish one with the data of a real cluster or host.
 
 ## Things that are easy to get wrong

@@ -3,10 +3,10 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: [README.md, CHANGELOG.md, "Docs/**", mkdocs.yml, "packaging/site/**", Makefile, .github/workflows/pages.yml]
+    paths: ["README*.md", CHANGELOG.md, "Docs/**", "mkdocs*.yml", "packaging/site/**", Makefile, .github/workflows/pages.yml]
   # Only builds, which also finds broken links.
   pull_request:
-    paths: [README.md, CHANGELOG.md, "Docs/**", mkdocs.yml, "packaging/site/**", Makefile, .github/workflows/pages.yml]
+    paths: ["README*.md", CHANGELOG.md, "Docs/**", "mkdocs*.yml", "packaging/site/**", Makefile, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:

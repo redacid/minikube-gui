@@ -30,6 +30,8 @@
 .md-typeset h1, .md-typeset h2, .md-typeset h3 { color: inherit; font-weight: 700; letter-spacing: -.02em; }
 .md-typeset pre > code { border: 1px solid var(--line); border-radius: .5rem; }
 .md-typeset table:not([class]) { border: 1px solid var(--line); border-radius: .5rem; }
+/* Keys and commands stay in one piece; a wide table scrolls. */
+.md-typeset table:not([class]) td:not(:last-child) code { white-space: nowrap; }
 .md-typeset .md-button { border-width: 1px; border-radius: .5rem; border-color: var(--line); color: inherit; }
 .md-typeset .md-button--primary { border-color: transparent; background: #1d5fd0; color: #fff; }
 .md-typeset .md-button:is(:hover, :focus) { border-color: transparent; background: #2f74ea; color: #fff; }

@@ -1,0 +1,128 @@
+# Commands
+
+`mkctl COMMAND --help` prints the same in the terminal. [Command line](interfaces.md#command-line) explains when commands
+ask, how they behave in scripts, and the exit codes.
+
+These options work with every command:
+
+| Option | Meaning |
+|---|---|
+| `-c FILE`, `--config FILE` | Use this settings file instead of `~/.config/mkctl/config.toml` |
+| `-y`, `--yes` | Do not ask for confirmation |
+| `-h`, `--help` | Help for the command |
+| `-V`, `--version` | Version of `mkctl` (only without a command) |
+
+## Look
+
+These change nothing.
+
+| Command | What it shows |
+|---|---|
+| `mkctl status` | State of the cluster and where it differs from the settings |
+| `mkctl config` | Settings in effect, as a settings file |
+| `mkctl node list` | Nodes with their load and versions |
+| `mkctl image list` | Images in the cluster, their size, used or not |
+| `mkctl addons --list` | Addons minikube offers; `[x]` are in the settings, `(enabled)` are on in the cluster |
+| `mkctl storage --list` | Storage classes in the settings and in the cluster |
+| `mkctl storage --templates` | Templates of storage classes for the settings file |
+| `mkctl install --list` | Copies and published versions of `kubectl` and `minikube`, and the search order |
+| `mkctl api-check` | Answer of the API to the saved token |
+
+## Interfaces
+
+| Command | What it does |
+|---|---|
+| `mkctl gui` | Opens the window. `--settings`, `--images`, `--nodes` or `--tools` choose the page |
+| `mkctl tui` | Opens the text interface |
+
+## Cluster
+
+| Command | What it does |
+|---|---|
+| `mkctl deploy` | [Creates the cluster](cluster.md#deploy) and sets up addons, storage classes, metrics and host DNS |
+| `mkctl start` | Starts a stopped cluster |
+| `mkctl stop` | Stops the cluster |
+| `mkctl destroy` | Deletes the cluster and its data |
+| `mkctl shell` | Opens a shell in the VM of the first node |
+| `mkctl disk-extend` | [Grows the disk](cluster.md#grow-the-disk) and restarts the cluster |
+
+Options of `disk-extend`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--size-gb N` | `disk_gb` from the settings | New size in GiB |
+| `--no-backup` | makes a copy | Do not copy the disk first |
+
+## Nodes
+
+| Command | What it does |
+|---|---|
+| `mkctl node add` | [Adds nodes](cluster.md#add-nodes) |
+| `mkctl node remove NAME` | Deletes a node, by the name `node list` shows |
+
+Options of `node add`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--count N` | 1 | How many, up to 5 |
+| `--cpus N` | 4 | CPUs of each |
+| `--memory-mb N` | 4096 | Memory of each, at least 1800 |
+| `--control-plane` | worker | Add control planes; only in a highly available cluster |
+
+## Components
+
+| Command | What it does |
+|---|---|
+| `mkctl addons` | Enables the [addons](components.md#addons) from the settings and the chosen ingress DNS, disables the rest |
+| `mkctl storage` | Applies the [storage classes](components.md#storage-classes) from the settings |
+| `mkctl metrics` | Installs [metrics-server](components.md#metrics-server) |
+
+## Images
+
+| Command | What it does |
+|---|---|
+| `mkctl image pull IMAGE` | Downloads an image from a registry into the cluster |
+| `mkctl image load IMAGE...` | Copies images from the Docker of this computer |
+| `mkctl image load-archive FILE` | Loads a file made with `docker save` |
+| `mkctl image remove IMAGE...` | Deletes images; ones in use are refused |
+| `mkctl image prune` | Deletes all images that nothing uses |
+
+## Host DNS
+
+| Command | What it does |
+|---|---|
+| `mkctl dns setup` | Sends your domains to the cluster. [What changes](dns.md#what-changes-on-this-computer) |
+| `mkctl dns restore` | Goes back to systemd-resolved |
+
+## Access
+
+| Command | What it does |
+|---|---|
+| `mkctl token` | Creates an admin account and saves its [token](cluster.md#token-for-other-programs) |
+
+## Install
+
+`mkctl install` without options installs both programs: `kubectl` of the cluster version and the latest `minikube`. If you
+name one of them, only that one is installed.
+
+| Option | Meaning |
+|---|---|
+| `--kubectl VERSION` | Such as `1.37.3`, or `latest` |
+| `--minikube VERSION` | Such as `1.38.1`, or `latest` |
+| `--dir FOLDER` | Install there this time, instead of the folder from the settings |
+
+## In a script
+
+A cluster for a test run, without host DNS and without questions. `deploy` always sets up host DNS and needs a password for
+it, so this takes the steps one by one:
+
+```sh
+set -e
+mkctl config > ci.toml
+sed -i 's/^profile = .*/profile = "ci"/' ci.toml
+minikube start -p ci --driver=docker --container-runtime=containerd
+mkctl -y -c ci.toml addons
+mkctl -y -c ci.toml storage
+kubectl --context ci apply -f app.yaml
+mkctl -y -c ci.toml destroy
+```
