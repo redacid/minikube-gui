@@ -36,17 +36,19 @@ sharing between nodes of the real ones.
 
 ### Which volumes survive a restart
 
-The system of the VM runs from memory. Only some folders are on its disk, and not every addon uses them. With the `kvm2`
-driver:
+All of them do. The system of a VM runs from memory and only some of its folders are on the disk, so **Apply addons**, which
+is also a part of deploying, moves the volumes of `csi-hostpath-driver` (`gp3`) and `storage-provisioner-rancher` to one of
+these: `/data`. The volumes of `efs-sc`, `standard` and the hostPath template are on the disk anyway.
 
-| Volumes | After `stop` and `start` |
-|---|---|
-| `efs-sc`, `standard`, hostPath template | kept |
-| `gp3`, CSI hostpath template | **lost**: the volume is gone, and pods that use it do not start |
-| Rancher local path template | **lost**: the volume is empty |
+`mkctl` 0.1.0 did not do that. If it made your cluster, or you enabled one of these addons with `minikube`, the volumes are
+still in memory and are lost when the cluster stops. **Before you stop it:**
 
-Keep what you need in `efs-sc`. If a pod waits for a lost volume, delete its claim and create it again. The Docker
-driver has no such VM and is not covered by this table.
+1. Copy what you need out of Rancher local path volumes. The existing ones stay in memory; only new ones go to the disk.
+2. Stop the pods that use `gp3` volumes. These volumes are copied to the disk, and what is written during or after the copy
+   is lost.
+3. With a newer `mkctl`, run **Apply addons**, or `mkctl addons`, once.
+
+If a pod already waits for a lost volume, delete the pod and its claim, and create them again.
 
 ### Your own classes
 

@@ -35,7 +35,7 @@
 | `ImagePullBackOff` для образу, який ви зібрали | Скопіюйте його в кластер: `mkctl image load НАЗВА`. Дивіться [Образи](components.md#образи) |
 | `ImagePullBackOff` для приватного образу | VM не знає вашого пароля: `docker pull`, потім `mkctl image load` |
 | Заявка на том лишається в стані `Pending` | `kubectl describe pvc НАЗВА`. Немає класу (`mkctl storage`) або вимкнено його розширення |
-| Після зупинки поди чекають у `ContainerCreating` з текстом "does not exist in the volumes list" | Том `gp3` втрачено: [Які томи переживають перезапуск](components.md#які-томи-переживають-перезапуск). Видаліть под і заявку та створіть їх знову |
+| Після зупинки поди чекають у `ContainerCreating` з текстом "does not exist in the volumes list" | Том `gp3` був у пам'яті, і його втрачено. Видаліть под і заявку, виконайте `mkctl addons` і створіть їх знову: [Які томи переживають перезапуск](components.md#які-томи-переживають-перезапуск) |
 | Поди лишаються в стані `Pending` з текстом "Insufficient cpu" або "Insufficient memory" | [Додайте ноду](cluster.md#додати-ноди) або зменште запити ресурсів |
 | Диск VM заповнено | `mkctl image prune`, а потім [збільште його](cluster.md#збільшити-диск) |
 

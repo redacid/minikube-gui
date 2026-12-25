@@ -177,8 +177,8 @@ mkctl start      # brings the cluster back
 mkctl destroy    # deletes the cluster and everything in it
 ```
 
-**Not every volume survives a stop.** With the VM drivers, volumes of `gp3` are lost when the cluster stops, those of
-`efs-sc` are kept. [Which volumes survive a restart](components.md#which-volumes-survive-a-restart) has the details.
+Volumes survive a stop. Only a cluster made by `mkctl` 0.1.0 needs
+[a step before it](components.md#which-volumes-survive-a-restart), or it loses those of `gp3`.
 
 ## Update and remove mkctl
 

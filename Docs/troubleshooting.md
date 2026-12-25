@@ -34,7 +34,7 @@ program that failed; the commands `mkctl` runs are in it too, on lines that begi
 | `ImagePullBackOff` for an image you built | Copy it into the cluster: `mkctl image load NAME`. See [Images](components.md#images) |
 | `ImagePullBackOff` for a private image | The VM does not have your login: `docker pull`, then `mkctl image load` |
 | A volume claim stays `Pending` | `kubectl describe pvc NAME`. The class is missing (`mkctl storage`) or its addon is off |
-| After a stop pods wait in `ContainerCreating` with "does not exist in the volumes list" | The `gp3` volume was lost: [Which volumes survive a restart](components.md#which-volumes-survive-a-restart). Delete the pod and the claim, create them again |
+| After a stop pods wait in `ContainerCreating` with "does not exist in the volumes list" | The `gp3` volume was in memory and is lost. Delete the pod and the claim, run `mkctl addons`, and create them again: [Which volumes survive a restart](components.md#which-volumes-survive-a-restart) |
 | Pods stay `Pending` with "Insufficient cpu" or "Insufficient memory" | [Add a node](cluster.md#add-nodes), or lower the requests |
 | The disk of the VM is full | `mkctl image prune`, then [grow it](cluster.md#grow-the-disk) |
 

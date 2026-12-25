@@ -59,7 +59,8 @@ no error: a cluster keeps what it was created with. To get the new values, deplo
 ## Start and stop
 
 `mkctl stop` shuts the VMs down and frees their CPU and memory. `mkctl start` starts them again as they were; it does not
-apply changed settings. [Not every volume survives this](components.md#which-volumes-survive-a-restart).
+apply changed settings. [A cluster made by `mkctl` 0.1.0](components.md#which-volumes-survive-a-restart) can lose volumes
+when it stops.
 
 The cluster does not start by itself after the computer restarts.
 
