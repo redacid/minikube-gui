@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=mkctl
+Comment=Manage a local minikube cluster
+Exec=mkctl gui
+Icon=computer
+Terminal=false
+Categories=Development;
+Keywords=minikube;kubernetes;cluster;

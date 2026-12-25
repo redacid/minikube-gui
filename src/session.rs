@@ -1,0 +1,231 @@
+//! State shared by the TUI and the GUI: one background action, its log, and periodic status.
+use crate::config::Config;
+use crate::images::{self, Images};
+use crate::ops::{self, Action, Status};
+use crate::plan::{self, Facts, Plan};
+use crate::run::{Runner, Sink};
+use crate::settings::Form;
+use crate::tools::{self, ToolInfo};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+const STATUS_INTERVAL: Duration = Duration::from_secs(15);
+const MAX_LOG: usize = 5000;
+
+enum Event {
+    Line(String),
+    Done(Action, Result<(), String>),
+    Status(Result<Status, String>),
+    Images(Result<Images, String>),
+    Tools(Result<Vec<ToolInfo>, String>),
+    /// With the number of the request, as a later one makes it useless.
+    Facts(usize, Result<Facts, String>),
+}
+
+pub struct Session {
+    config_path: Option<PathBuf>,
+    pub log: Vec<String>,
+    pub running: Option<Action>,
+    pub status: Option<Result<Status, String>>,
+    /// `None` until first asked for with `load_images`.
+    pub images: Option<Result<Images, String>>,
+    pub images_loading: bool,
+    /// `None` until first asked for with `load_tools`.
+    pub tools: Option<Result<Vec<ToolInfo>, String>>,
+    tools_loading: bool,
+    facts: Option<Result<Facts, String>>,
+    facts_id: usize,
+    status_pending: bool,
+    status_at: Option<Instant>,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+}
+
+impl Session {
+    pub fn new(config_path: Option<PathBuf>) -> Self {
+        let (tx, rx) = channel();
+        Self { config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
+    }
+
+    /// Read again for every use, so edits apply without a restart.
+    fn config(&self) -> Result<Config, String> {
+        Config::load(self.config_path.as_deref()).map_err(|e| format!("{e:#}"))
+    }
+
+    /// A settings form filled from the saved config.
+    pub fn form(&self) -> Result<Form, String> {
+        self.config().map(Form::new)
+    }
+
+    pub fn save_path(&self) -> Result<PathBuf, String> {
+        Config::save_path(self.config_path.as_deref()).map_err(|e| format!("{e:#}"))
+    }
+
+    /// Saves the form and refills it from what was written.
+    pub fn save(&mut self, form: &mut Form) -> Result<String, String> {
+        let path = self.save_path()?;
+        let cfg = form.to_config().map_err(|e| format!("{e:#}"))?;
+        cfg.save(&path).map_err(|e| format!("{e:#}"))?;
+        *form = Form::new(cfg);
+        self.status_at = None;
+        Ok(format!("Saved to {}", crate::tools::short(&path)))
+    }
+
+    /// The question to ask before `action`, if it needs one.
+    pub fn confirmation(&self, action: &Action) -> Option<String> {
+        action.confirmation(&self.config().ok()?)
+    }
+
+    pub fn load_images(&mut self) {
+        if self.images_loading {
+            return;
+        }
+        self.images_loading = true;
+        let (tx, cfg) = (self.tx.clone(), self.config());
+        std::thread::spawn(move || {
+            let list = cfg.and_then(|c| images::list(&c).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Event::Images(list));
+        });
+    }
+
+    pub fn load_tools(&mut self) {
+        if self.tools_loading {
+            return;
+        }
+        self.tools_loading = true;
+        let (tx, cfg) = (self.tx.clone(), self.config());
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Tools(cfg.map(|c| tools::read(&c))));
+        });
+    }
+
+    /// Reads what `plan` needs for this action.
+    pub fn load_facts(&mut self, action: &Action) {
+        self.facts = None;
+        self.facts_id += 1;
+        let (tx, cfg, action, id) = (self.tx.clone(), self.config(), action.clone(), self.facts_id);
+        std::thread::spawn(move || {
+            let facts = cfg.and_then(|c| Facts::read(&action, &c).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Event::Facts(id, facts));
+        });
+    }
+
+    #[cfg(test)]
+    pub fn facts_ready(&mut self) {
+        self.facts_id += 1;
+        self.facts = Some(Ok(Facts::default()));
+    }
+
+    /// What the action would do with the settings in the form. `None` while still reading.
+    pub fn plan(&self, action: &Action, form: &Form) -> Option<Result<Plan, String>> {
+        let facts = match self.facts.as_ref()? {
+            Ok(facts) => facts,
+            Err(e) => return Some(Err(e.clone())),
+        };
+        Some(form.to_config().map(|cfg| plan::plan(action, &cfg, facts)).map_err(|e| format!("{e:#}")))
+    }
+
+    /// Saves the settings if they were changed, then runs the action with them.
+    pub fn save_and_start(&mut self, action: Action, form: &mut Form) -> Result<(), String> {
+        if form.dirty() {
+            let saved = self.save(form)?;
+            self.push(saved);
+        }
+        self.start(action);
+        Ok(())
+    }
+
+    pub fn start(&mut self, action: Action) {
+        if self.running.is_some() {
+            return;
+        }
+        self.push(format!("== {}", action.title()));
+        let cfg = match self.config() {
+            Ok(cfg) => cfg,
+            Err(e) => return self.push(format!("ERROR: {e}")),
+        };
+        self.running = Some(action.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let lines = tx.clone();
+            let sink: Sink = Arc::new(move |line| {
+                let _ = lines.send(Event::Line(line));
+            });
+            let result = ops::execute(action.clone(), &cfg, &Runner { sink, elevate: "pkexec" });
+            let _ = tx.send(Event::Done(action, result.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// Takes in finished work and refreshes the status when it is due. Call once per frame.
+    pub fn poll(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Facts(id, facts) if id == self.facts_id => self.facts = Some(facts),
+                Event::Facts(..) => {}
+                Event::Line(line) => self.push(line),
+                Event::Done(action, result) => {
+                    self.running = None;
+                    self.status_at = None;
+                    if self.images.is_some() {
+                        self.load_images();
+                    }
+                    if matches!(action, Action::InstallTools(_)) {
+                        self.load_tools();
+                    }
+                    self.push(match result {
+                        Ok(()) => format!("OK: {}", action.title()),
+                        Err(e) => format!("ERROR: {e}"),
+                    });
+                }
+                Event::Images(images) => {
+                    self.images = Some(images);
+                    self.images_loading = false;
+                }
+                Event::Tools(tools) => {
+                    self.tools = Some(tools);
+                    self.tools_loading = false;
+                }
+                Event::Status(status) => {
+                    self.status = Some(status);
+                    self.status_pending = false;
+                }
+            }
+        }
+        if !self.status_pending && self.status_at.is_none_or(|t| t.elapsed() > STATUS_INTERVAL) {
+            self.status_pending = true;
+            self.status_at = Some(Instant::now());
+            let (tx, cfg) = (self.tx.clone(), self.config());
+            std::thread::spawn(move || {
+                let _ = tx.send(Event::Status(cfg.map(|c| ops::status(&c))));
+            });
+        }
+    }
+
+    fn push(&mut self, line: String) {
+        self.log.push(line);
+        if self.log.len() > MAX_LOG {
+            self.log.drain(..MAX_LOG / 10);
+        }
+    }
+}
+
+#[derive(PartialEq)]
+pub enum LineKind {
+    Heading,
+    Command,
+    Ok,
+    Error,
+    Plain,
+}
+
+pub fn line_kind(line: &str) -> LineKind {
+    match line {
+        l if l.starts_with("== ") => LineKind::Heading,
+        l if l.starts_with("$ ") => LineKind::Command,
+        l if l.starts_with("OK: ") => LineKind::Ok,
+        l if l.starts_with("ERROR: ") => LineKind::Error,
+        _ => LineKind::Plain,
+    }
+}

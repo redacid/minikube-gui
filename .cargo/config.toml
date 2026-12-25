@@ -1,0 +1,5 @@
+# Build settings. An environment variable with the same name wins over the value here.
+[env]
+# Image of the patched ingress DNS: built into mkctl, and the name under which GitHub Actions publish
+# build-ingress-dns. Raise the tag with every change there. In a fork, put your own name after ghcr.io.
+MKCTL_DNS_IMAGE = "ghcr.io/redacid/minikube-ingress-dns:0.4.0"

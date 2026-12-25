@@ -1,0 +1,1195 @@
+use crate::images::human_size;
+use crate::info::Section;
+use crate::nodes::{self, NewNodes, Node};
+use crate::ops::{Action, MENU, Status};
+use crate::plan;
+use crate::session::{LineKind, Session, line_kind};
+use crate::settings::{self, Field, Form, GROUPS, Kind, Rgb, addon_hint, file_url, toggle_item};
+use crate::storage::{self, StorageClass};
+use crate::tools::{self, ToolInfo};
+use anyhow::{Result, anyhow};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
+
+const BACKGROUND: Color32 = Color32::from_rgb(15, 18, 26);
+const SIDEBAR: Color32 = Color32::from_rgb(20, 24, 35);
+const CARD: Color32 = Color32::from_rgb(26, 31, 44);
+const INPUT: Color32 = Color32::from_rgb(16, 20, 30);
+const BORDER: Color32 = Color32::from_rgb(50, 58, 78);
+const TEXT: Color32 = Color32::from_rgb(226, 232, 240);
+const MUTED: Color32 = Color32::from_rgb(148, 160, 180);
+const ACCENT: Color32 = Color32::from_rgb(96, 165, 250);
+const OK: Color32 = Color32::from_rgb(74, 222, 128);
+const WARN: Color32 = Color32::from_rgb(251, 191, 36);
+const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Cluster,
+    Nodes,
+    Images,
+    Tools,
+    Settings,
+}
+
+/// What is typed and ticked on the images page.
+#[derive(Default)]
+struct ImagePicks {
+    /// Ids of cluster images.
+    cluster: HashSet<String>,
+    /// Names of host images.
+    host: HashSet<String>,
+    pull: String,
+    archive: String,
+}
+
+struct Gui {
+    session: Session,
+    confirm: Option<(Action, String)>,
+    /// Action whose plan is open on the cluster page, with its own copy of the settings.
+    review: Option<(Action, Result<Form, String>)>,
+    page: Page,
+    form: Result<Form, String>,
+    /// Outcome of the last save.
+    message: Option<Result<String, String>>,
+    /// Open settings tab, an index into `GROUPS`.
+    tab: usize,
+    picks: ImagePicks,
+    new_nodes: NewNodes,
+    /// Versions typed or chosen on the tools page, in the order of `TOOLS`.
+    versions: [String; 2],
+    /// Answer of the ISO file dialog while it is open.
+    iso_dialog: Option<Receiver<PathBuf>>,
+}
+
+pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 780.0]).with_min_inner_size([860.0, 520.0]),
+        ..Default::default()
+    };
+    let mut session = Session::new(config);
+    if page == Page::Images {
+        session.load_images();
+    }
+    if page == Page::Tools {
+        session.load_tools();
+    }
+    let form = session.form();
+    let app = Gui { session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
+    let start = move |cc: &eframe::CreationContext<'_>| {
+        apply_theme(&cc.egui_ctx);
+        Ok(Box::new(app) as Box<dyn eframe::App>)
+    };
+    eframe::run_native("mkctl", options, Box::new(start)).map_err(|e| anyhow!("{e}"))
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        style.spacing.button_padding = Vec2::new(12.0, 6.0);
+        style.spacing.interact_size.y = 30.0;
+        let v = &mut style.visuals;
+        v.panel_fill = BACKGROUND;
+        v.window_fill = CARD;
+        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.window_corner_radius = CornerRadius::same(14);
+        v.menu_corner_radius = CornerRadius::same(10);
+        v.extreme_bg_color = INPUT;
+        v.weak_text_color = Some(MUTED);
+        v.hyperlink_color = ACCENT;
+        v.warn_fg_color = WARN;
+        v.error_fg_color = ERROR;
+        v.selection.bg_fill = Color32::from_rgb(37, 78, 140);
+        v.selection.stroke = Stroke::new(1.0, TEXT);
+        let w = &mut v.widgets;
+        for (widget, fill, border) in [
+            (&mut w.noninteractive, CARD, BORDER),
+            (&mut w.inactive, Color32::from_rgb(38, 45, 63), BORDER),
+            (&mut w.hovered, Color32::from_rgb(50, 60, 84), ACCENT),
+            (&mut w.active, Color32::from_rgb(60, 72, 100), ACCENT),
+            (&mut w.open, Color32::from_rgb(50, 60, 84), ACCENT),
+        ] {
+            widget.corner_radius = CornerRadius::same(8);
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = Stroke::new(1.0, border);
+            widget.fg_stroke = Stroke::new(1.0, TEXT);
+            widget.expansion = 0.0;
+        }
+    });
+}
+
+fn rgb((r, g, b): Rgb) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+/// `color` mixed into the card background.
+fn tint(color: Color32, amount: f32) -> Color32 {
+    CARD.lerp_to_gamma(color, amount)
+}
+
+/// A rounded box with a colored strip on its left edge.
+fn card(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let response = Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, tint(color, 0.3)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin { left: 18, right: 14, top: 12, bottom: 14 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        })
+        .response;
+    let mut strip = response.rect;
+    strip.set_width(5.0);
+    ui.painter().rect_filled(strip, CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 }, color);
+    response
+}
+
+fn filled_button(text: &str, color: Color32) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(BACKGROUND).strong()).fill(color).stroke(Stroke::NONE)
+}
+
+fn toggle(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
+    let t = ui.ctx().animate_bool(response.id, *on);
+    let border = if response.hovered() || response.has_focus() { TEXT } else { BORDER };
+    ui.painter().rect(rect, 11.0, INPUT.lerp_to_gamma(color, t), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let x = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 7.0, if *on { BACKGROUND } else { MUTED });
+}
+
+impl eframe::App for Gui {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.session.poll();
+        self.poll_iso_dialog();
+        // Closing would cut a running step off from its output.
+        if self.session.running.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let busy = self.session.running.is_some() || self.session.status.is_none();
+        ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 1000 }));
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let side = Frame::new().fill(SIDEBAR).inner_margin(Margin::same(14));
+        egui::Panel::left("nav").resizable(false).exact_size(190.0).frame(side).show(ui, |ui| self.navigation(ui));
+        match self.page {
+            Page::Cluster => self.cluster_page(ui),
+            Page::Nodes => self.nodes_page(ui),
+            Page::Images => self.images_page(ui),
+            Page::Tools => self.tools_page(ui),
+            Page::Settings => self.settings_page(ui),
+        }
+        self.confirm_dialog(ui.ctx());
+    }
+}
+
+impl Gui {
+    fn navigation(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("mkctl").size(26.0).strong().color(ACCENT));
+        ui.label(RichText::new("minikube manager").color(MUTED));
+        ui.add_space(16.0);
+        let unsaved = self.form.as_ref().is_ok_and(Form::dirty);
+        for (page, title) in [
+            (Page::Cluster, "Cluster"),
+            (Page::Nodes, "Nodes"),
+            (Page::Images, "Images"),
+            (Page::Tools, "Tools"),
+            (Page::Settings, "Settings"),
+        ] {
+            let active = self.page == page;
+            let title = if page == Page::Settings && unsaved { format!("{title}  •") } else { title.to_string() };
+            let text = RichText::new(title).size(15.0).color(if active { ACCENT } else { TEXT });
+            let fill = if active { tint(ACCENT, 0.18) } else { Color32::TRANSPARENT };
+            let button = egui::Button::new(text).fill(fill).stroke(Stroke::NONE).min_size(Vec2::new(162.0, 38.0));
+            if ui.add(button).clicked() && !active {
+                self.page = page;
+                // Settings may change meanwhile, and this copy would undo that.
+                self.review = None;
+                if page == Page::Images {
+                    self.session.load_images();
+                }
+                if page == Page::Tools {
+                    self.session.load_tools();
+                }
+                if self.form.is_err() {
+                    self.form = self.session.form();
+                }
+            }
+        }
+        ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+            let (color, text) = match &self.session.status {
+                None => (MUTED, "Checking..."),
+                Some(Err(_)) => (ERROR, "Config error"),
+                Some(Ok(s)) if s.running => (OK, "Running"),
+                Some(Ok(_)) => (MUTED, "Not running"),
+            };
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 5.0, color);
+                ui.colored_label(color, text);
+            });
+        });
+    }
+
+    fn cluster_page(&mut self, ui: &mut Ui) {
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::same(14));
+        egui::Panel::left("actions").resizable(false).exact_size(270.0).show_separator_line(false).frame(page).show(
+            ui,
+            |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.menu(ui));
+            },
+        );
+        self.output_panel(ui);
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            if self.review.is_some() {
+                self.review(ui);
+            } else {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.status(ui));
+            }
+        });
+    }
+
+    /// What the chosen action will do and the settings it uses, with the button that runs it.
+    fn review(&mut self, ui: &mut Ui) {
+        let Some((action, form)) = &mut self.review else { return };
+        let color = MENU.iter().find(|m| m.2.iter().any(|a| a.title() == action.title())).map_or(ACCENT, |m| rgb(m.1));
+        let mut close = false;
+        let mut run = false;
+        let plan = match form {
+            Ok(form) => self.session.plan(action, form),
+            Err(e) => Some(Err(e.clone())),
+        };
+        let bar = Frame::new().inner_margin(Margin::symmetric(0, 8));
+        egui::Panel::bottom("review").resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let ready = matches!(plan, Some(Ok(_))) && self.session.running.is_none();
+                run = ui.add_enabled(ready, filled_button(action.title(), color)).clicked();
+                close = ui.button("Cancel").clicked();
+                if form.as_ref().is_ok_and(Form::dirty)
+                    && let Ok(path) = self.session.save_path()
+                {
+                    ui.colored_label(WARN, format!("The changed settings will be saved to {}", tools::short(&path)));
+                }
+            });
+        });
+        egui::ScrollArea::vertical().id_salt(action.title()).auto_shrink(false).show(ui, |ui| {
+            card(ui, color, |ui| {
+                ui.label(RichText::new(action.title()).color(color).strong().size(17.0));
+                ui.label(RichText::new("What will be done").strong());
+                match &plan {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.colored_label(MUTED, "Reading the current state...");
+                        });
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ERROR, e);
+                    }
+                    Some(Ok(plan)) => {
+                        for (i, step) in plan.steps.iter().enumerate() {
+                            ui.label(format!("{}.  {step}", i + 1));
+                        }
+                        for warning in &plan.warnings {
+                            ui.colored_label(WARN, warning);
+                        }
+                    }
+                }
+            });
+            let fields: Vec<_> = plan::settings_of(action).unwrap_or_default().iter().filter_map(|k| settings::field(k)).collect();
+            let Ok(form) = form else { return };
+            if fields.is_empty() {
+                return;
+            }
+            card(ui, color, |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.label(RichText::new("Settings").strong());
+                setting_fields(ui, &fields, form, color, &self.session.status);
+                if let Action::DiskExtend { backup, .. } = action {
+                    ui.horizontal(|ui| {
+                        toggle(ui, backup, "Back up the disk first", color);
+                        ui.colored_label(MUTED, "Back up the disk first");
+                    });
+                }
+            });
+        });
+        if run
+            && let Some((action, Ok(mut form))) = self.review.take()
+        {
+            match self.session.save_and_start(action.clone(), &mut form) {
+                Ok(()) => {
+                    if let (Ok(old), Ok(new)) = (&mut self.form, self.session.form()) {
+                        old.rebase(new);
+                    }
+                }
+                Err(e) => {
+                    self.session.log.push(format!("ERROR: {e}"));
+                    self.review = Some((action, Ok(form)));
+                }
+            }
+        }
+        if close {
+            self.review = None;
+        }
+    }
+
+    fn output_panel(&self, ui: &mut Ui) {
+        let frame = Frame::new().fill(BACKGROUND).inner_margin(Margin::same(14));
+        egui::Panel::bottom("output").resizable(true).default_size(190.0).min_size(110.0).frame(frame).show(ui, |ui| {
+            self.output(ui);
+        });
+    }
+
+    /// Runs the action, or first shows its plan or a question if it has one.
+    fn request(&mut self, action: Action) {
+        if plan::settings_of(&action).is_some() {
+            self.session.load_facts(&action);
+            self.review = Some((action, self.session.form()));
+            return;
+        }
+        match self.session.confirmation(&action) {
+            Some(question) => self.confirm = Some((action, question)),
+            None => self.session.start(action),
+        }
+    }
+
+    /// Opens the system file dialog on its own thread, so that the window keeps working.
+    fn open_iso_dialog(&mut self, ctx: &egui::Context) {
+        let current = self.form.as_ref().ok().and_then(|f| f.values.get("iso_url")).cloned().unwrap_or_default();
+        let folder = current.strip_prefix("file://").and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
+        let (tx, rx) = channel();
+        self.iso_dialog = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("Choose a minikube ISO").add_filter("ISO images", &["iso"]);
+            if let Some(folder) = folder.filter(|f| f.is_dir()) {
+                dialog = dialog.set_directory(folder);
+            }
+            if let Some(path) = dialog.pick_file() {
+                let _ = tx.send(path);
+            }
+            drop(tx);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_iso_dialog(&mut self) {
+        let Some(dialog) = &self.iso_dialog else { return };
+        match dialog.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            // Cancelled.
+            Err(TryRecvError::Disconnected) => {}
+            Ok(path) => match (path.to_str(), &mut self.form) {
+                (Some(path), Ok(form)) => _ = form.values.insert("iso_url", file_url(path)),
+                _ => self.message = Some(Err("The path of the chosen file is not UTF-8".into())),
+            },
+        }
+        self.iso_dialog = None;
+    }
+
+    fn nodes_page(&mut self, ui: &mut Ui) {
+        self.output_panel(ui);
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(18, 14));
+        let mut wanted = None;
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            ui.label(RichText::new("Nodes").size(22.0).strong());
+            let status = match &self.session.status {
+                None => {
+                    ui.spinner();
+                    return;
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(ERROR, e);
+                    return;
+                }
+                Some(Ok(status)) if status.nodes.is_empty() => {
+                    ui.colored_label(MUTED, "Nodes are shown while the cluster is running.");
+                    return;
+                }
+                Some(Ok(status)) => status,
+            };
+            let idle = self.session.running.is_none();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                let color = rgb(settings::GREEN);
+                card(ui, color, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new("Add nodes").color(color).strong().size(15.0));
+                    let new = &mut self.new_nodes;
+                    let allowed = nodes::can_add_control_plane(&status.nodes);
+                    new.control_plane &= allowed;
+                    ui.horizontal(|ui| {
+                        ui.colored_label(MUTED, "Count");
+                        ui.add(egui::DragValue::new(&mut new.count).range(1..=nodes::MAX_ADD));
+                        ui.colored_label(MUTED, "CPUs");
+                        ui.add(egui::DragValue::new(&mut new.cpus).range(1..=256));
+                        ui.colored_label(MUTED, "Memory");
+                        let memory = egui::DragValue::new(&mut new.memory_mb).speed(64).suffix(" MB");
+                        ui.add(memory.range(nodes::MIN_MEMORY_MB..=1_048_576));
+                        ui.selectable_value(&mut new.control_plane, false, "Worker");
+                        ui.add_enabled_ui(allowed, |ui| {
+                            ui.selectable_value(&mut new.control_plane, true, "Control plane")
+                                .on_disabled_hover_text("Needs a cluster deployed with high availability");
+                        });
+                        if ui.add_enabled(idle, filled_button("Add", color)).clicked() {
+                            wanted = Some(Action::NodeAdd(*new));
+                        }
+                    });
+                    ui.colored_label(MUTED, "Drag a number or click it to type. Each node is a separate VM.");
+                });
+                for pair in status.nodes.chunks(2) {
+                    ui.columns(2, |cols| {
+                        for (col, node) in cols.iter_mut().zip(pair) {
+                            if node_card(col, node, idle) {
+                                wanted = Some(Action::NodeRemove(node.name.clone()));
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(action) = wanted {
+            self.request(action);
+        }
+    }
+
+    fn tools_page(&mut self, ui: &mut Ui) {
+        let mut change_dir = false;
+        self.output_panel(ui);
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(18, 14));
+        let mut wanted = None;
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            ui.label(RichText::new("Tools").size(22.0).strong());
+            let dir = self.form.as_ref().map_or("", |f| f.saved("install_dir"));
+            ui.horizontal(|ui| {
+                ui.colored_label(MUTED, format!("Programs on this computer. The chosen version goes to {dir}"));
+                change_dir = ui.link("Change").clicked();
+            });
+            for warning in tools::dir_warnings(&tools::search_dirs(), dir) {
+                ui.colored_label(WARN, warning);
+            }
+            let tools = match &self.session.tools {
+                None => {
+                    ui.spinner();
+                    return;
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(ERROR, e);
+                    return;
+                }
+                Some(Ok(tools)) => tools,
+            };
+            let idle = self.session.running.is_none();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                for ((info, version), color) in tools.iter().zip(&mut self.versions).zip([settings::BLUE, settings::CYAN]) {
+                    if tool_card(ui, info, version, rgb(color), idle) {
+                        let version = if version.is_empty() { "latest" } else { version.as_str() };
+                        wanted = Some(Action::InstallTools(vec![(info.tool, version.into())]));
+                    }
+                }
+            });
+        });
+        if change_dir {
+            self.page = Page::Settings;
+            self.tab = GROUPS.len() - 1;
+        }
+        if let Some(action) = wanted {
+            self.request(action);
+        }
+    }
+
+    fn images_page(&mut self, ui: &mut Ui) {
+        self.output_panel(ui);
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(18, 14));
+        let mut wanted = None;
+        let mut refresh = false;
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            let idle = self.session.running.is_none();
+            let picks = &mut self.picks;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Images").size(22.0).strong());
+                refresh = ui.add_enabled(!self.session.images_loading, egui::Button::new("Refresh")).clicked();
+                if self.session.images_loading {
+                    ui.spinner();
+                }
+            });
+            let images = match &self.session.images {
+                None => return,
+                Some(Err(e)) => {
+                    ui.colored_label(ERROR, e);
+                    return;
+                }
+                Some(Ok(images)) => images,
+            };
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.columns(2, |cols| {
+                    let color = rgb(settings::CYAN);
+                    card(&mut cols[0], color, |ui| {
+                        ui.label(RichText::new("Pull from a registry").color(color).strong().size(15.0));
+                        let hint = "nginx:1.29 or ghcr.io/owner/app:tag";
+                        if let Some(name) = text_and_button(ui, &mut picks.pull, hint, "Pull", idle) {
+                            wanted = Some(Action::ImagePull(name));
+                        }
+                    });
+                    let color = rgb(settings::PURPLE);
+                    card(&mut cols[1], color, |ui| {
+                        ui.label(RichText::new("Load an archive (docker save)").color(color).strong().size(15.0));
+                        let hint = "/path/to/image.tar";
+                        if let Some(path) = text_and_button(ui, &mut picks.archive, hint, "Load", idle) {
+                            wanted = Some(Action::ImageLoadArchive(path.into()));
+                        }
+                    });
+                });
+
+                let color = rgb(settings::ORANGE);
+                card(ui, color, |ui| {
+                    let host = match &images.host {
+                        Ok(host) => host.as_slice(),
+                        Err(e) => {
+                            ui.colored_label(ERROR, format!("Cannot list Docker images on this host: {e}"));
+                            &[]
+                        }
+                    };
+                    let chosen: Vec<_> =
+                        host.iter().map(|i| i.name.clone()).filter(|n| picks.host.contains(n)).collect();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Docker images on this host").color(color).strong().size(15.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let label = format!("Load selected ({})", chosen.len());
+                            if ui.add_enabled(idle && !chosen.is_empty(), filled_button(&label, color)).clicked() {
+                                wanted = Some(Action::ImageLoad(chosen));
+                            }
+                        });
+                    });
+                    for image in host {
+                        image_row(ui, &mut picks.host, &image.name, &image.name, &image.size, None);
+                    }
+                });
+
+                let color = rgb(settings::BLUE);
+                card(ui, color, |ui| {
+                    let unused = || images.cluster.iter().filter(|i| !i.used);
+                    let chosen: Vec<_> = unused().filter(|i| picks.cluster.contains(&i.id)).cloned().collect();
+                    let total = human_size(images.cluster.iter().map(|i| i.size).sum());
+                    ui.horizontal(|ui| {
+                        let title = format!("In the cluster: {} images, {total}", images.cluster.len());
+                        ui.label(RichText::new(title).color(color).strong().size(15.0));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let label = format!("Delete selected ({})", chosen.len());
+                            if ui.add_enabled(idle && !chosen.is_empty(), filled_button(&label, ERROR)).clicked() {
+                                wanted = Some(Action::ImageRemove(chosen));
+                            }
+                            if ui.add_enabled(unused().count() > 0, egui::Button::new("Select unused")).clicked() {
+                                picks.cluster = unused().map(|i| i.id.clone()).collect();
+                            }
+                        });
+                    });
+                    for i in &images.cluster {
+                        image_row(ui, &mut picks.cluster, &i.id, i.name(), &human_size(i.size), Some(i.used));
+                    }
+                });
+            });
+        });
+        if refresh {
+            self.session.load_images();
+        }
+        if let Some(action) = wanted {
+            self.request(action);
+        }
+    }
+
+    fn menu(&mut self, ui: &mut Ui) {
+        let mut wanted = None;
+        for (group, color, actions) in MENU {
+            let color = rgb(*color);
+            card(ui, color, |ui| {
+                ui.label(RichText::new(*group).color(color).strong().size(15.0));
+                for action in *actions {
+                    let button = egui::Button::new(action.title()).min_size(Vec2::new(ui.available_width(), 30.0));
+                    if ui.add_enabled(self.session.running.is_none(), button).clicked() {
+                        wanted = Some(action.clone());
+                    }
+                }
+            });
+        }
+        if let Some(action) = wanted {
+            self.request(action);
+        }
+    }
+
+    fn status(&self, ui: &mut Ui) {
+        let running = matches!(&self.session.status, Some(Ok(s)) if s.running);
+        card(ui, if running { OK } else { MUTED }, |ui| match &self.session.status {
+            None => {
+                ui.spinner();
+            }
+            Some(Err(e)) => {
+                ui.colored_label(ERROR, e);
+            }
+            Some(Ok(s)) => {
+                ui.spacing_mut().interact_size.y = 18.0;
+                egui::Grid::new("status").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
+                    for (name, value) in &s.rows {
+                        ui.colored_label(MUTED, *name);
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
+                for w in &s.warnings {
+                    ui.colored_label(WARN, w);
+                }
+            }
+        });
+        if let Some(Ok(s)) = &self.session.status {
+            // Short cards side by side, each column filled from the top.
+            ui.columns(2, |cols| {
+                for (i, section) in s.sections.iter().enumerate() {
+                    section_card(&mut cols[i % 2], section);
+                }
+            });
+        }
+    }
+
+    fn output(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Output").strong().size(15.0));
+            if let Some(action) = &self.session.running {
+                ui.spinner();
+                ui.label(action.title());
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(self.session.log.join("\n"));
+                }
+            });
+        });
+        let frame = Frame::new()
+            .fill(INPUT)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(12));
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            egui::ScrollArea::both().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+                if self.session.log.is_empty() {
+                    ui.colored_label(MUTED, "Command output appears here.");
+                }
+                for line in &self.session.log {
+                    let text = RichText::new(line).monospace();
+                    let text = match line_kind(line) {
+                        LineKind::Heading => text.strong(),
+                        LineKind::Command => text.color(ACCENT),
+                        LineKind::Ok => text.color(OK),
+                        LineKind::Error => text.color(ERROR),
+                        LineKind::Plain => text,
+                    };
+                    ui.add(egui::Label::new(text).extend());
+                }
+            });
+        });
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui) {
+        let form = match &mut self.form {
+            Ok(form) => form,
+            Err(e) => {
+                let mut retry = false;
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.heading("Cannot read the config");
+                    ui.colored_label(ERROR, e.as_str());
+                    retry = ui.button("Try again").clicked();
+                });
+                if retry {
+                    self.form = self.session.form();
+                }
+                return;
+            }
+        };
+
+        let bar = Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(18, 12));
+        egui::Panel::bottom("save").resizable(false).frame(bar).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let dirty = form.dirty();
+                if ui.add_enabled(dirty, filled_button("Save", OK)).clicked() {
+                    self.message = Some(self.session.save(form));
+                }
+                if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                    form.revert();
+                    self.message = None;
+                }
+                if ui.button("Load defaults").clicked() {
+                    form.load_defaults();
+                    self.message = None;
+                }
+                match &self.message {
+                    Some(Err(e)) => ui.colored_label(ERROR, e),
+                    _ if form.dirty() => ui.colored_label(WARN, "Unsaved changes"),
+                    Some(Ok(m)) => ui.colored_label(OK, m),
+                    None => match self.session.save_path() {
+                        Ok(path) => ui.colored_label(MUTED, format!("Saves to {}", tools::short(&path))),
+                        Err(e) => ui.colored_label(ERROR, e),
+                    },
+                }
+            });
+        });
+
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(18, 14));
+        egui::Panel::top("groups").resizable(false).show_separator_line(false).frame(page).show(ui, |ui| {
+            ui.label(RichText::new("Cluster settings").size(22.0).strong());
+            ui.colored_label(
+                MUTED,
+                "Start parameters are used when a new cluster is deployed. An existing cluster keeps the ones it was created with.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (i, group) in GROUPS.iter().enumerate() {
+                    let color = rgb(group.color);
+                    let active = self.tab == i;
+                    let mark = if group.fields.iter().any(|f| form.is_changed(f.key)) { "  •" } else { "" };
+                    let text = RichText::new(format!("{}{mark}", group.title));
+                    let tab = egui::Button::new(text.color(if active { BACKGROUND } else { MUTED }))
+                        .fill(if active { color } else { CARD })
+                        .stroke(Stroke::new(1.0, if active { color } else { BORDER }))
+                        .corner_radius(CornerRadius::same(15));
+                    if ui.add(tab).clicked() {
+                        self.tab = i;
+                    }
+                }
+            });
+        });
+        let mut browse = false;
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            let group = &GROUPS[self.tab];
+            let color = rgb(group.color);
+            // Its own id, so every tab keeps its own scroll position.
+            egui::ScrollArea::vertical().id_salt(group.title).auto_shrink(false).show(ui, |ui| {
+                card(ui, color, |ui| {
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    ui.label(RichText::new(group.title).color(color).strong().size(17.0));
+                    let fields: Vec<_> = group.fields.iter().collect();
+                    browse = setting_fields(ui, &fields, form, color, &self.session.status);
+                    if group.fields.iter().any(|f| matches!(f.kind, Kind::Addons | Kind::StorageClasses)) {
+                        ui.colored_label(MUTED, "To bring changes into a running cluster, save and press the Apply button on the Cluster page.");
+                    }
+                });
+            });
+        });
+        if browse && self.iso_dialog.is_none() {
+            self.open_iso_dialog(ui.ctx());
+        }
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some((action, question)) = &self.confirm else { return };
+        let action = action.clone();
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading(action.title());
+            ui.label(question);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+                if ui.add(filled_button(action.title(), ERROR)).clicked() {
+                    answer = Some(true);
+                }
+            });
+        });
+        if modal.should_close() {
+            answer = answer.or(Some(false));
+        }
+        if let Some(yes) = answer {
+            self.confirm = None;
+            if yes {
+                self.session.start(action);
+            }
+        }
+    }
+}
+
+/// Returns true when Delete is pressed.
+fn node_card(ui: &mut Ui, node: &Node, idle: bool) -> bool {
+    let color = match node.state() {
+        "Ready" if node.problems.is_empty() => rgb(settings::BLUE),
+        "Ready" => WARN,
+        "NOT READY" => ERROR,
+        _ => MUTED,
+    };
+    let mut delete = false;
+    card(ui, color, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&node.name).color(color).strong().size(16.0));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if node.primary {
+                    ui.colored_label(MUTED, "primary").on_hover_text("Goes away only with the whole cluster");
+                } else {
+                    delete = ui.add_enabled(idle, filled_button("Delete", ERROR)).clicked();
+                }
+            });
+        });
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.label(format!("{}, {}, {}", node.state(), node.role(), node.ip));
+        if !node.problems.is_empty() {
+            ui.colored_label(WARN, node.problems.join(", "));
+        }
+        for (label, value, share) in node.meters() {
+            meter(ui, label, &value, Some(share), color);
+        }
+        if node.cpu.is_none() && node.ready {
+            ui.colored_label(MUTED, "CPU and memory use appear once metrics-server has data");
+        }
+        meter(ui, "Requested by pods", &node.requests(), None, color);
+        for (label, value) in &node.facts {
+            meter(ui, label, value, None, color);
+        }
+    });
+    delete
+}
+
+fn meter(ui: &mut Ui, name: &str, value: &str, usage: Option<f32>, color: Color32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(MUTED, name);
+        ui.label(value);
+    });
+    if let Some(usage) = usage {
+        let fill = if usage > 0.9 { ERROR } else if usage > 0.75 { WARN } else { color };
+        ui.add(egui::ProgressBar::new(usage).desired_height(7.0).fill(fill));
+    }
+}
+
+fn section_card(ui: &mut Ui, section: &Section) {
+    let color = rgb(section.color);
+    card(ui, color, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.label(RichText::new(section.title).color(color).strong().size(15.0));
+        for row in &section.rows {
+            meter(ui, &row.name, &row.value, row.usage, color);
+        }
+    });
+}
+
+/// Returns the text when the button is pressed.
+fn text_and_button(ui: &mut Ui, text: &mut String, hint: &str, button: &str, enabled: bool) -> Option<String> {
+    ui.horizontal(|ui| {
+        let edit = egui::TextEdit::singleline(text).hint_text(hint).margin(Margin::symmetric(10, 7));
+        ui.add(edit.desired_width(ui.available_width() - 80.0));
+        let value = text.trim().to_string();
+        let clicked = ui.add_enabled(enabled && !value.is_empty(), egui::Button::new(button)).clicked();
+        clicked.then_some(value)
+    })
+    .inner
+}
+
+/// A tickable image. One that is in use cannot be ticked.
+fn image_row(ui: &mut Ui, picked: &mut HashSet<String>, key: &str, name: &str, size: &str, used: Option<bool>) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().interact_size.y = 22.0;
+    ui.horizontal(|ui| {
+        let locked = used == Some(true);
+        let mut on = !locked && picked.contains(key);
+        // Digests are long: keep room for the size and the state.
+        let width = ui.available_width() - 170.0;
+        ui.allocate_ui_with_layout(Vec2::new(width, 24.0), egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(width);
+            if ui.add_enabled(!locked, egui::Checkbox::without_text(&mut on)).changed() {
+                if on { picked.insert(key.to_string()) } else { picked.remove(key) };
+            }
+            ui.add(egui::Label::new(name).truncate()).on_hover_text(name);
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            match used {
+                Some(true) => _ = ui.colored_label(OK, "used"),
+                Some(false) => _ = ui.colored_label(WARN, "unused"),
+                None => {}
+            }
+            ui.colored_label(MUTED, size);
+        });
+    });
+}
+
+/// Controls for the fields, the large ones first. Returns true when the button to choose a file is
+/// pressed.
+fn setting_fields(
+    ui: &mut Ui,
+    fields: &[&Field],
+    form: &mut Form,
+    color: Color32,
+    status: &Option<Result<Status, String>>,
+) -> bool {
+    let is_wide = |f: &&&Field| matches!(f.kind, Kind::Addons | Kind::InstallDir | Kind::StorageClasses);
+    let (wide, narrow): (Vec<&Field>, Vec<&Field>) = fields.iter().partition(is_wide);
+    let addons = form.values["addons"].clone();
+    for field in wide {
+        let changed = form.is_changed(field.key);
+        let value = form.values.get_mut(field.key).expect("every field has a value");
+        match field.kind {
+            Kind::InstallDir => dir_picker(ui, field, value, changed, color),
+            Kind::StorageClasses => class_editor(ui, value, &addons, color),
+            _ => addon_picker(ui, field, value, changed, color, status),
+        }
+    }
+    let mut browse = false;
+    for pair in narrow.chunks(2) {
+        ui.columns(2, |cols| {
+            for (col, field) in cols.iter_mut().zip(pair) {
+                let changed = form.is_changed(field.key);
+                let value = form.values.get_mut(field.key).expect("every field has a value");
+                browse |= input(col, field, value, changed, color);
+            }
+        });
+    }
+    browse
+}
+
+fn addon_picker(
+    ui: &mut Ui,
+    field: &Field,
+    value: &mut String,
+    changed: bool,
+    color: Color32,
+    status: &Option<Result<Status, String>>,
+) {
+    let known = match status {
+        Some(Ok(Status { addons: Some(Ok(known)), .. })) => known,
+        Some(Ok(Status { addons: Some(Err(e)), .. })) | Some(Err(e)) => {
+            ui.colored_label(ERROR, format!("Cannot list addons: {e}"));
+            return;
+        }
+        _ => {
+            ui.spinner();
+            return;
+        }
+    };
+    let mark = if changed { "  •" } else { "" };
+    ui.label(RichText::new(format!("{}{mark}", field.label)).color(if changed { color } else { MUTED }));
+    // Selected earlier but no longer offered: still shown, so it can be unticked.
+    let mut all: BTreeMap<&str, bool> = known.iter().map(|(name, on)| (name.as_str(), *on)).collect();
+    let selected = value.clone();
+    for name in selected.lines().filter(|l| !l.is_empty()) {
+        all.entry(name).or_insert(false);
+    }
+    let all: Vec<_> = all.into_iter().collect();
+    let rows = all.len().div_ceil(3);
+    ui.columns(3, |cols| {
+        for (col, part) in cols.iter_mut().zip(all.chunks(rows.max(1))) {
+            col.spacing_mut().item_spacing.y = 2.0;
+            for (name, enabled) in part {
+                let mut on = selected.lines().any(|l| l == *name);
+                let text = if *enabled { RichText::new(format!("{name}  (enabled)")).color(OK) } else { RichText::new(*name) };
+                let mut row = col.checkbox(&mut on, text);
+                if let Some(hint) = addon_hint(name) {
+                    row = row.on_hover_text(hint);
+                }
+                if row.changed() {
+                    toggle_item(value, name);
+                }
+            }
+        }
+    });
+    ui.colored_label(MUTED, "Point at an addon to see what it does. \"(enabled)\" is the state in the cluster now.");
+}
+
+/// One setting: its label, with a dot if changed, and the control for its kind. Returns true when
+/// the button to choose a file is pressed.
+fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32) -> bool {
+    ui.spacing_mut().item_spacing.y = 5.0;
+    let label = if changed {
+        RichText::new(format!("{}  •", field.label)).color(color)
+    } else {
+        RichText::new(field.label).color(MUTED)
+    };
+    if let Kind::Switch(_) = field.kind {
+        ui.horizontal(|ui| {
+            let mut on = value == "true";
+            toggle(ui, &mut on, field.label, color);
+            *value = on.to_string();
+            ui.label(label);
+        });
+        return false;
+    }
+    let label = ui.label(label);
+    let hint = RichText::new(field.hint).color(Color32::from_rgb(100, 112, 134));
+    let width = ui.available_width();
+    let mut browse = false;
+    match field.kind {
+        Kind::Iso => {
+            ui.horizontal(|ui| {
+                let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
+                ui.add(text.desired_width(width - 86.0)).labelled_by(label.id);
+                browse = ui.button("Open file").on_hover_text("Choose a local ISO image").clicked();
+            });
+        }
+        Kind::Choice(options) => choice(ui, field, value, options, width),
+        Kind::Suggest(options) => {
+            ui.horizontal(|ui| {
+                let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
+                ui.add(text.desired_width(width - 150.0)).labelled_by(label.id);
+                choice(ui, field, value, options, 110.0);
+            });
+        }
+        Kind::List => {
+            let rows = value.lines().count().clamp(2, 8);
+            let text = egui::TextEdit::multiline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
+            ui.add(text.desired_rows(rows).desired_width(width)).labelled_by(label.id).on_hover_text("One item per line");
+        }
+        _ => {
+            let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
+            ui.add(text.desired_width(width)).labelled_by(label.id);
+        }
+    }
+    browse
+}
+
+/// Storage classes with a checkbox each; a click on the triangle opens the fields of a class.
+fn class_editor(ui: &mut Ui, value: &mut String, addons: &str, color: Color32) {
+    let mut classes = storage::from_form(value);
+    let before = classes.clone();
+    let addons: Vec<&str> = addons.lines().collect();
+    let mut remove = None;
+    for (i, class) in classes.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.scope_id().with("open"), false);
+            state
+                .show_header(ui, |ui| {
+                    ui.checkbox(&mut class.enabled, RichText::new(&class.name).strong());
+                    ui.colored_label(MUTED, &class.provisioner);
+                    if class.default {
+                        ui.colored_label(color, "default");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                })
+                .body(|ui| class_fields(ui, class, color));
+            if let Some(warning) = class.warning(&addons) {
+                ui.colored_label(WARN, warning);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        classes.remove(i);
+    }
+    ui.menu_button("Add from a template", |ui| {
+        for (i, title) in storage::TEMPLATES.iter().enumerate() {
+            if ui.button(*title).clicked() {
+                storage::add(&mut classes, i);
+                ui.close();
+            }
+        }
+    });
+    ui.colored_label(MUTED, "Open a class with the triangle to edit it.");
+    ui.colored_label(MUTED, "Applying also deletes classes mkctl added before that are not ticked. Existing volumes stay.");
+    if classes != before {
+        *value = storage::to_form(&classes);
+    }
+}
+
+fn class_fields(ui: &mut Ui, class: &mut StorageClass, color: Color32) {
+    for pair in storage::FIELDS.chunks(2) {
+        ui.columns(2, |cols| {
+            for (col, field) in cols.iter_mut().zip(pair) {
+                let mut text = class.get(field.key);
+                input(col, field, &mut text, false, color);
+                class.set(field.key, &text);
+            }
+        });
+    }
+}
+
+/// A folder to type or pick from the ones searched for commands, listed in search order.
+fn dir_picker(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32) {
+    input(ui, field, value, changed, color);
+    let dirs = tools::search_dirs();
+    for warning in tools::dir_warnings(&dirs, value) {
+        ui.colored_label(WARN, warning);
+    }
+    ui.add_space(6.0);
+    ui.label("Folders searched for commands, in order. If several have the same command, the top one is used.");
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let chosen = tools::expand(value);
+        for (i, dir) in dirs.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.radio(dir.path == chosen, format!("{}.  {}", i + 1, tools::short(&dir.path))).clicked() {
+                    *value = tools::short(&dir.path);
+                }
+                ui.colored_label(if dir.tools.is_empty() { MUTED } else { OK }, dir.note());
+            });
+        }
+    });
+    ui.colored_label(MUTED, "This is PATH as mkctl got it. Started from a menu, it can differ from the one in a terminal.");
+}
+
+/// Installed copies of a program and the version to install. Returns true to install it.
+fn tool_card(ui: &mut Ui, info: &ToolInfo, version: &mut String, color: Color32, idle: bool) -> bool {
+    let mut install = false;
+    card(ui, color, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.label(RichText::new(info.tool.name()).color(color).strong().size(15.0));
+        if info.copies.is_empty() {
+            ui.colored_label(WARN, "Not installed");
+        }
+        for (i, (path, version)) in info.copies.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(version).strong());
+                ui.colored_label(MUTED, tools::short(path));
+                if i == 0 {
+                    ui.colored_label(OK, "in use");
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let newest = info.available.iter().flatten().next().map_or("latest".into(), |v| format!("latest, {v}"));
+            let text = egui::TextEdit::singleline(version).hint_text(newest).margin(Margin::symmetric(10, 7));
+            ui.add(text.desired_width(150.0)).on_hover_text("Type a version, or its beginning to shorten the list");
+            egui::ComboBox::from_id_salt(info.tool.name()).width(130.0).height(320.0).selected_text("Versions").show_ui(
+                ui,
+                |ui| {
+                    for v in info.matching(version) {
+                        let own = info.version() == Some(v);
+                        let label = if own { format!("{v}  (installed)") } else { v.to_string() };
+                        if ui.selectable_label(version == v, label).clicked() {
+                            *version = v.to_string();
+                        }
+                    }
+                },
+            );
+            install = ui.add_enabled(idle, filled_button("Install", color)).clicked();
+        });
+        if let Err(e) = &info.available {
+            ui.colored_label(WARN, format!("Cannot list versions, type one instead: {e}"));
+        }
+        let chosen = if version.is_empty() { info.available.iter().flatten().next() } else { Some(&*version) };
+        if let Some(warning) = chosen.and_then(|v| info.warning(v)) {
+            ui.colored_label(WARN, warning);
+        }
+    });
+    install
+}
+
+fn choice(ui: &mut Ui, field: &Field, value: &mut String, options: &[&str], width: f32) {
+    let name = |o: &str| if o.is_empty() { "auto".to_string() } else { o.to_string() };
+    egui::ComboBox::from_id_salt(field.key).width(width).selected_text(name(value)).show_ui(ui, |ui| {
+        for option in options {
+            ui.selectable_value(value, option.to_string(), name(option));
+        }
+    });
+}

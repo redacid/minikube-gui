@@ -1,213 +1,138 @@
--include .env
-export
-SHELL := /bin/bash
-#DEBUG := --debug
-#VERBOSE := --verbose
+VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+# What `make dev` and `make run` start: gui, tui, status, ...
+ARGS ?= gui
 
-MINIKUBE_KUBERNETES_VERSION := 1.35.0
-#MINIKUBE_NODES := 1
-MINIKUBE_MEMORY := 16G
-MINIKUBE_CPUS := 8
-## Driver is one of: virtualbox, kvm2, qemu2, qemu, vmware, none, docker, podman, ssh (defaults to auto-detect)
-## for kvm2 On host: sudo apt install qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils virt-manager
-MINIKUBE_DRIVER := kvm2
-MINIKUBE_CRI := --container-runtime=containerd
-## CNI plug-in to use. Valid options: auto, bridge, calico, cilium, flannel, kindnet, or path to a CNI manifest
-MINIKUBE_CNI := flannel
-#MINIKUBE_PARAMS := --mount-string="/var/run/docker.sock:/var/run/docker.sock" --mount --disk-size=10g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
-MINIKUBE_PARAMS := --disk-size=70g --iso-url=file:///home/redacid/ProjectsOriginal/minikube/out/minikube-amd64.iso
-#MINIKUBE_PARAMS := --disk-size=50g --iso-url=file:///home/redacid/Projects/minikube-iscsi-amd64.iso
-#MINIKUBE_PARAMS := --disk-size=10g
-MINIKUBE_DOMAIN_NAMES ?= minikube local.domain prozorro.test minikube.org
-MINIKUBE_CONTEXT := minikube
-#-$(MINIKUBE_KUBERNETES_VERSION)
-MINIKUBE_SA_NAME := redacid
-MINIKUBE_SA_TOKEN_DURATION := 8760h
+# Keeps the home folder of whoever builds out of the messages inside the binary.
+export RUSTFLAGS += --remap-path-prefix=$(HOME)=~ --remap-path-prefix=$(CURDIR)=.
 
-# colors
-GREEN = $(shell tput -Txterm setaf 2)
-YELLOW = $(shell tput -Txterm setaf 3)
-WHITE = $(shell tput -Txterm setaf 7)
-RESET = $(shell tput -Txterm sgr0)
-GRAY = $(shell tput -Txterm setaf 6)
-TARGET_MAX_CHAR_NUM = 30
+BIN   := target/release/mkctl
+PKG   := target/package
+STAGE := $(PKG)/stage
+DIST  := target/dist
+SITE  := target/site
+# Address of the project for links on the site to files that are not a part of it.
+REPO_URL ?=
+# The image built into mkctl.
+MKCTL_DNS_IMAGE ?= $(shell sed -n 's/^MKCTL_DNS_IMAGE = "\(.*\)"/\1/p' .cargo/config.toml)
 
-.EXPORT_ALL_VARIABLES:
+.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site dns-image dns-image-test dns-image-check release release-check
+.DEFAULT_GOAL := help
 
-all: help
+## Build for development and start (ARGS="gui --nodes", ARGS=tui)
+dev:
+	cargo run -- $(ARGS)
 
-.PHONY: minikube-version
-## Minikube version
-minikube-version:
-	minikube version
-	minikube addons list
+## Build optimized and start, same ARGS
+run:
+	cargo run --release -- $(ARGS)
 
-.PHONY: minikube-status
-## Minikube status
-minikube-status:
-	minikube status -p $(MINIKUBE_CONTEXT)
+## Build the optimized binary target/release/mkctl
+build:
+	cargo build --release --locked
 
-## First start minikube cluster
-minikube-deploy: @minikube-first-start @minikube-enable-addons @update-resolver @add-storage-classes deploy-metrics-server
+## Run the linter, warnings are errors
+lint:
+	cargo clippy --all-targets --locked -- -D warnings
 
-## Start stopped minikube cluster
-minikube-start:
-	minikube start -p $(MINIKUBE_CONTEXT)
+## Run the tests
+test:
+	cargo test --locked
 
-## Stop minikube cluster
-minikube-stop:
-	minikube stop -p $(MINIKUBE_CONTEXT)
+## Run the linter and the tests
+check: lint test
 
-## Destroy minikube cluster
-minikube-destroy: @minikube-delete
+# Files of both packages, laid out as they are installed.
+stage: build
+	rm -rf $(STAGE)
+	install -Dm755 $(BIN) $(STAGE)/usr/bin/mkctl
+	install -Dm644 packaging/mkctl.desktop $(STAGE)/usr/share/applications/mkctl.desktop
+	install -Dm644 LICENSE $(STAGE)/usr/share/doc/mkctl/copyright
 
-## Add minikube Node
-minikube-add-node:
-	minikube -p $(MINIKUBE_CONTEXT) node add
+## Build the Debian and Ubuntu package in target/dist
+deb: stage
+	packaging/build-deb.sh $(VERSION) $(STAGE) $(PKG)/deb $(DIST)
 
-## Delete last added minikube Node
-minikube-delete-last-node:
-	minikube -p $(MINIKUBE_CONTEXT) node delete $(shell minikube -p $(MINIKUBE_CONTEXT) node list | egrep "$(MINIKUBE_CONTEXT)-m[0-9]" | awk '{printf("%s\n",$$1)}' | sort -r | head -n 1)
+## Build the Fedora, RHEL and openSUSE package in target/dist
+rpm: stage
+	rm -rf $(PKG)/rpm
+	mkdir -p $(DIST)
+	rpmbuild -bb packaging/mkctl.spec \
+		--define "_topdir $(CURDIR)/$(PKG)/rpm" \
+		--define "_rpmdir $(CURDIR)/$(DIST)" \
+		--define "_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm" \
+		--define "stage $(CURDIR)/$(STAGE)" \
+		--define "app_version $(VERSION)"
 
-minikube-install-pkg:
-	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube "sudo apt update && sudo apt install -y open-iscsi nfs-common cryptsetup"
+## Build both packages
+packages: deb rpm
 
-minikube-shell:
-	minikube -p $(MINIKUBE_CONTEXT) ssh -n minikube
+## Build an archive with the binary for other systems in target/dist
+tarball: stage
+	mkdir -p $(DIST)
+	tar -czf $(DIST)/mkctl-$(VERSION)-linux-x86_64.tar.gz --owner=0 --group=0 \
+		-C $(CURDIR)/$(STAGE)/usr/bin mkctl -C $(CURDIR) README.md LICENSE
 
-## Create service account
-create-service-account:
-	make @check_current_context
-	kubectl create serviceaccount $(MINIKUBE_SA_NAME) -n kube-system
-	kubectl create clusterrolebinding $(MINIKUBE_SA_NAME)-cluster-admin-crb  --clusterrole=cluster-admin --serviceaccount=kube-system:$(MINIKUBE_SA_NAME)
-	kubectl create token $(MINIKUBE_SA_NAME) --duration=$(MINIKUBE_SA_TOKEN_DURATION) -n kube-system > sa-token.txt
+## Build everything a release has, with checksums, in an empty target/dist
+dist:
+	rm -rf $(DIST)
+	$(MAKE) packages tarball
+	cd $(DIST) && sha256sum * > SHA256SUMS
 
-## Minikube cluster api request
-curl-api:
-	make @check_current_context
-	@curl $(shell kubectl config view --minify --output jsonpath="{.clusters[*].cluster.server}")/apis/networking.k8s.io/v1/ingresses --silent \
-         --header "Authorization: Bearer $(shell cat sa-token.txt)" --insecure
+# rustdoc needs a title in the first line; a page without one gets the name of its file.
+## Build the documentation site in target/site
+site:
+	rm -rf $(SITE)
+	mkdir -p $(SITE)/Docs $(PKG)/site/Docs
+	for page in README.md Docs/*.md; do \
+		{ head -n 1 "$$page" | grep '^# ' > /dev/null || printf '# %s\n\n' "$$(basename "$$page" .md)"; cat "$$page"; } \
+			> "$(PKG)/site/$$page"; \
+		rustdoc "$(PKG)/site/$$page" -o "$(SITE)/$$(dirname "$$page")" --html-in-header packaging/site-head.html || exit 1; \
+	done
+	mv $(SITE)/README.html $(SITE)/index.html
+	cp -r Docs/images $(SITE)/Docs/
+	# rustdoc numbers the sections from 0.1
+	sed -i -E 's/(title="[^"]*">|<a class="doc-anchor"[^>]*>§<\/a>)0(\.[0-9]+)+ /\1/g; s/(<a class="doc-anchor"[^>]*>)§/\1/g' \
+		$(SITE)/index.html $(SITE)/Docs/*.html
+	sed -i -E 's#href="\.\./README\.md"#href="../index.html"#g; s#href="((Docs/)?[a-z-]+)\.md"#href="\1.html"#g' \
+		$(SITE)/index.html $(SITE)/Docs/*.html
+	$(if $(REPO_URL),sed -i -E \
+		-e 's#href="(\.\./)?(AGENTS\.md|LICENSE|build-ingress-dns|\.cargo/[^"]*)"#href="$(REPO_URL)/blob/HEAD/\2"#g' \
+		$(SITE)/index.html $(SITE)/Docs/*.html)
 
-## Install kubectl
-install-kubectl:
-	sudo curl -L "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl --output /usr/bin/kubectl"
-	sudo chmod +x /usr/bin/kubectl
+## Test the server of the patched ingress DNS (needs Docker)
+dns-image-test:
+	docker build --target test build-ingress-dns
 
-## Install minikube binary
-install-minikube:
-	sudo curl -L https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64 --output /usr/bin/minikube
-	sudo chmod +x /usr/bin/minikube
+## Build the image of the patched ingress DNS (needs Docker)
+dns-image:
+	docker build --tag $(MKCTL_DNS_IMAGE) --label org.opencontainers.image.source=$(REPO_URL) \
+		--label org.opencontainers.image.licenses=MIT build-ingress-dns
 
-#### DON'T TOUCH BOTTOM TARGETS, USE ONLY AHEAD )))
+# Whether everyone can download the image; used by the workflows.
+dns-image-check:
+	@DOCKER_CONFIG=$$(mktemp -d) docker manifest inspect $(MKCTL_DNS_IMAGE) > /dev/null || \
+		{ echo "$(MKCTL_DNS_IMAGE) is not published or not public"; exit 1; }
 
-# original https://console.cloud.google.com/artifacts/docker/k8s-minikube/us/gcr.io/minikube-ingress-dns?inv=1&invt=AbsmyA
-# https://github.com/kubernetes/minikube/tree/master/deploy/addons/ingress-dns
-# https://gitlab.com/cryptexlabs/public/development/minikube-ingress-dns
-# patched https://hub.docker.com/repository/docker/gitlabprozorro/minikube-ingress-dns/tags
+## Commit and tag a new version (NEW=0.2.0); pushing the tag publishes it
+release:
+	@echo "$(NEW)" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Usage: make release NEW=0.2.0"; exit 1; }
+	@test -z "$$(git status --porcelain)" || { echo "Commit or stash your changes first"; exit 1; }
+	@! git rev-parse -q --verify "refs/tags/v$(NEW)" > /dev/null || { echo "Tag v$(NEW) already exists"; exit 1; }
+	sed -i '0,/^version = .*/s//version = "$(NEW)"/' Cargo.toml
+	cargo update --offline --package mkctl
+	$(MAKE) check
+	git diff --quiet || git commit -m "release $(NEW)" Cargo.toml Cargo.lock
+	git tag -a "v$(NEW)" -m "mkctl $(NEW)"
+	@echo "Publish it with: git push REMOTE HEAD v$(NEW)"
 
-@deploy-patched-ingress-dns:
-	kubectl apply -f minikube-ingress-dns.yaml
+# Used by the release workflow: the tag has to match the version in Cargo.toml.
+release-check:
+	@test "$(TAG)" = "v$(VERSION)" || { echo "Tag $(TAG) does not match version $(VERSION) in Cargo.toml"; exit 1; }
 
-#		--nodes=$(MINIKUBE_NODES)
-@minikube-first-start:
-	minikube start -p $(MINIKUBE_CONTEXT) \
-		--memory=$(MINIKUBE_MEMORY) \
-		--cpus=$(MINIKUBE_CPUS) \
-		--kubernetes-version=$(MINIKUBE_KUBERNETES_VERSION) \
-		--cni=$(MINIKUBE_CNI) \
-		--driver=$(MINIKUBE_DRIVER) \
-		$(MINIKUBE_CRI) \
-		$(MINIKUBE_PARAMS) \
+## Delete the built packages
+clean-packages:
+	rm -rf $(PKG) $(DIST)
 
-@minikube-enable-addons:
-	minikube -p $(MINIKUBE_CONTEXT) addons enable ingress
-	make @check_current_context
-	make @deploy-patched-ingress-dns
-	#minikube -p $(MINIKUBE_CONTEXT) addons enable ingress-dns
-	#minikube -p $(MINIKUBE_CONTEXT) addons enable metrics-server
-	minikube -p $(MINIKUBE_CONTEXT) addons enable default-storageclass
-	minikube -p $(MINIKUBE_CONTEXT) addons enable volumesnapshots
-	minikube -p $(MINIKUBE_CONTEXT) addons enable csi-hostpath-driver
-	minikube -p $(MINIKUBE_CONTEXT) addons enable storage-provisioner
-	minikube -p $(MINIKUBE_CONTEXT) ip
-
-@add-storage-classes:
-	@make @check_current_context
-	kubectl apply -f ./efs-sc.yaml
-	kubectl apply -f ./gp3-sc.yaml
-
-deploy-metrics-server:
-	make @check_current_context
-	kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-	kubectl -n kube-system patch deployment metrics-server --type='json' -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
-	#helm install kube-prometheus oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack
-
-@check_current_context:
-	@until [ `kubectl config current-context 2>/dev/null || echo "None"` == "$(MINIKUBE_CONTEXT)" ]; do echo "Current context not $(MINIKUBE_CONTEXT)"; sleep 1; done
-
-@ingress-dns-wait:
-	@make @check_current_context
-	@until [ `kubectl get pods -n kube-system kube-ingress-dns-minikube -o jsonpath="{.status.phase}" 2>/dev/null || echo "None"` == "Running" ]; do echo "Waiting for ingerss DNS starts"; sleep 1; done
-
-@disable-resolved:
-	echo "Disable systemd-resolved..."
-	sudo systemctl stop systemd-resolved.service || exit 0;
-	sudo systemctl disable systemd-resolved.service || exit 0;
-
-.ONESHELL:
-@update-resolver:
-	@if `minikube -p $(MINIKUBE_CONTEXT) status > /dev/null`; then
-		make @disable-resolved
-		echo "Enable dnsmasq as NetworkManager extension..."
-		sudo mkdir -p /etc/NetworkManager/dnsmasq.d/ || exit 0;
-		make @ingress-dns-wait
-		@$(foreach domain,$(MINIKUBE_DOMAIN_NAMES), echo "======= Add domain $(domain) to dnsmasq =======" \
-		&& echo "server=/.$(domain)/$(shell kubectl get pod kube-ingress-dns-minikube --template '{{.status.podIP}}' -n kube-system || exit 1)" \
-		| sudo tee /etc/NetworkManager/dnsmasq.d/$(domain).conf > /dev/null || exit;)
-		printf "[main]\ndns=dnsmasq\n" | sudo tee /etc/NetworkManager/conf.d/dnsmasq.conf > /dev/null
-		sudo systemctl restart NetworkManager.service
-		echo "Update resolv.conf..."
-		sudo unlink /etc/resolv.conf || exit 0
-		sleep 5
-		echo "Add nameserver(dnsmasq) to resolv.conf"
-		echo "nameserver $(shell sudo netstat -tlnp | grep dnsmasq | grep '127.0' | awk '{printf "%s",$$4}' | cut -d ":" -f1 | head -n 1)" \
-		| sudo tee /etc/resolv.conf > /dev/null
-	@else
-		echo "MINIKUBE $(MINIKUBE_CONTEXT) NOT STARTED!!"
-	@fi
-
-@minikube-delete: minikube-stop
-	minikube delete -p $(MINIKUBE_CONTEXT)
-
-@list-addons:
-	minikube -p $(MINIKUBE_CONTEXT) addons list
-
-@set-context:
-	kubectl config get-contexts
-	kubectl config set current-context $(MINIKUBE_CONTEXT)
-
-## Shows help. | Help
 help:
-	@echo ''
-	@echo 'Usage:'
-	@echo ''
-	@echo '  ${YELLOW}make${RESET} ${GREEN}<target>${RESET}'
-	@echo ''
-	@echo 'Targets:'
-	@awk '/^[a-zA-Z\-_]+:/ { \
-		helpMessage = match(lastLine, /^## (.*)/); \
-		if (helpMessage) { \
-		    if (index(lastLine, "|") != 0) { \
-				stage = substr(lastLine, index(lastLine, "|") + 1); \
-				printf "\n ${GRAY}%s: \n\n", stage;  \
-			} \
-			helpCommand = substr($$1, 0, index($$1, ":")-1); \
-			helpMessage = substr(lastLine, RSTART + 3, RLENGTH); \
-			if (index(lastLine, "|") != 0) { \
-				helpMessage = substr(helpMessage, 0, index(helpMessage, "|")-1); \
-			} \
-			printf "  ${YELLOW}%-$(TARGET_MAX_CHAR_NUM)s${RESET} ${GREEN}%s${RESET}\n", helpCommand, helpMessage; \
-		} \
-	} \
-	{ lastLine = $$0 }' $(MAKEFILE_LIST)
-	@echo ''
+	@echo "Usage: make <target>"
+	@awk '/^## /{h=substr($$0,4);next} /^[a-z-]+:/{if(h)printf "  %-16s %s\n",substr($$1,1,index($$1,":")-1),h} {h=""}' Makefile

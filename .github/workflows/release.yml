@@ -1,0 +1,40 @@
+name: Release
+
+# `make release NEW=X.Y.Z` makes the tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: make release-check TAG="$GITHUB_REF_NAME"
+      # A release without it would leave clusters without DNS.
+      - run: make dns-image-check
+
+  ci:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "mkctl $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

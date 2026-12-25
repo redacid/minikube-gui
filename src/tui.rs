@@ -1,0 +1,1294 @@
+use crate::images::human_size;
+use crate::nodes::{NewNodes, Node, can_add_control_plane};
+use crate::ops::{Action, MENU, Status};
+use crate::plan;
+use crate::session::{LineKind, Session, line_kind};
+use crate::settings::{Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
+use crate::storage::{self, FIELDS, TEMPLATES};
+use crate::tools::{self, ToolInfo};
+use std::collections::HashSet;
+use anyhow::Result;
+use ratatui::Frame;
+use ratatui::crossterm::event::{self, KeyCode};
+use ratatui::layout::{Constraint, Flex, Layout, Margin, Rect};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// A list row: a colored group heading (`None`) or an entry of that group.
+type Row<T> = (&'static str, Rgb, Option<T>);
+
+struct Tui {
+    session: Session,
+    list: ListState,
+    rows: Vec<Row<Action>>,
+    confirm: Option<(Action, String)>,
+    review: Option<Review>,
+    /// Lines scrolled up from the end of the log.
+    scroll: usize,
+    settings: Settings,
+    images: ImagePage,
+    /// Row on the nodes page while it is open.
+    nodes: Option<usize>,
+    /// Role (true for a control plane) and size being typed for a new node.
+    new_node: Option<(bool, String)>,
+    tools: Option<ToolPage>,
+    /// Show cluster details instead of the output, scrolled down by this many lines.
+    details: Option<usize>,
+}
+
+/// The plan of an action before it runs, with the settings it uses.
+struct Review {
+    action: Action,
+    settings: Settings,
+    scroll: u16,
+}
+
+#[derive(Default)]
+struct ToolPage {
+    /// Index into `TOOLS`.
+    tool: usize,
+    /// Row in the versions that match `typed`.
+    row: usize,
+    typed: String,
+}
+
+#[derive(Default)]
+struct ImagePage {
+    open: bool,
+    cursor: usize,
+    /// Cluster image ids and host image names.
+    picked: HashSet<String>,
+    /// Text being typed for a pull (`false`) or an archive path (`true`).
+    typing: Option<(bool, String)>,
+}
+
+struct Settings {
+    open: bool,
+    form: Result<Form, String>,
+    list: ListState,
+    rows: Vec<Row<&'static Field>>,
+    /// Text typed into the selected field, until Enter or Esc.
+    editing: Option<String>,
+    /// Addons minikube offers, while their checklist is open.
+    addons: Option<(Vec<String>, ListState)>,
+    /// Editor of the storage classes while it is open.
+    classes: Option<ClassPage>,
+    message: String,
+}
+
+#[derive(Default)]
+struct ClassPage {
+    class: usize,
+    /// Selected field while one class is open.
+    field: Option<usize>,
+    /// Text typed into that field.
+    text: Option<String>,
+    /// Selected template while adding a class.
+    template: Option<usize>,
+}
+
+pub fn run(config: Option<PathBuf>) -> Result<()> {
+    let mut app = Tui::new(Session::new(config));
+    ratatui::run(|terminal| {
+        loop {
+            app.session.poll();
+            terminal.draw(|f| app.draw(f))?;
+            if event::poll(Duration::from_millis(100))?
+                && let Some(key) = event::read()?.as_key_press_event()
+                && app.on_key(key.code)
+            {
+                return Ok(());
+            }
+        }
+    })
+}
+
+fn rgb((r, g, b): Rgb) -> Color {
+    Color::Rgb(r, g, b)
+}
+
+fn block(title: &'static str) -> Block<'static> {
+    Block::bordered().border_type(BorderType::Rounded).border_style(Color::DarkGray).title(title.bold())
+}
+
+fn note(text: String) -> Line<'static> {
+    Line::from(text).yellow()
+}
+
+fn default_size() -> String {
+    let d = NewNodes::default();
+    format!("{} {}", d.cpus, d.memory_mb)
+}
+
+fn bar(share: f32, color: Rgb) -> [Span<'static>; 2] {
+    let full = (share.clamp(0.0, 1.0) * 20.0).round() as usize;
+    [format!("  {}", "█".repeat(full)).fg(rgb(color)), "░".repeat(20 - full).dim()]
+}
+
+/// Moves by `step` rows, wrapping around and skipping headings.
+fn select<T>(list: &mut ListState, rows: &[Row<T>], step: usize) {
+    let mut i = list.selected().unwrap_or(0);
+    loop {
+        i = (i + step) % rows.len();
+        if rows[i].2.is_some() {
+            break;
+        }
+    }
+    list.select(Some(i));
+}
+
+fn heading(title: &'static str, color: Rgb) -> ListItem<'static> {
+    ListItem::new(format!("▌ {title}").bold().fg(rgb(color)))
+}
+
+impl Tui {
+    fn new(session: Session) -> Self {
+        let rows = MENU
+            .iter()
+            .flat_map(|(group, color, actions)| {
+                std::iter::once((*group, *color, None)).chain(actions.iter().map(|a| (a.title(), *color, Some(a.clone()))))
+            })
+            .collect();
+        let fields = |g: &'static crate::settings::Group| g.fields.iter().map(|f| (f.label, g.color, Some(f)));
+        let all = GROUPS.iter().flat_map(|g| std::iter::once((g.title, g.color, None)).chain(fields(g)));
+        let settings = Settings::new(session.form(), all.collect());
+        let list = ListState::default().with_selected(Some(1));
+        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, details: Some(0) }
+    }
+
+    /// Returns true to quit.
+    fn on_key(&mut self, key: KeyCode) -> bool {
+        if self.settings.open {
+            self.settings.on_key(key, &mut self.session);
+            return false;
+        }
+        if self.review.is_some() {
+            self.on_review_key(key);
+            return false;
+        }
+        if self.confirm.is_none() && self.images.open {
+            if let Some(action) = self.images.on_key(key, &mut self.session) {
+                self.request(action);
+            }
+            return false;
+        }
+        if self.confirm.is_none() && self.nodes.is_some() {
+            self.on_node_key(key);
+            return false;
+        }
+        if self.confirm.is_none() && self.tools.is_some() {
+            self.on_tool_key(key);
+            return false;
+        }
+        if let Some((action, _)) = self.confirm.take() {
+            if key == KeyCode::Char('y') {
+                self.start(action);
+            }
+            return false;
+        }
+        match key {
+            // Quitting would cut a running step off from its output.
+            KeyCode::Char('q') | KeyCode::Esc => return self.session.running.is_none(),
+            KeyCode::Tab => {
+                self.settings.open = true;
+                if self.settings.form.is_err() {
+                    self.settings.form = self.session.form();
+                }
+            }
+            KeyCode::Char('i') => {
+                self.images.open = true;
+                self.session.load_images();
+            }
+            KeyCode::Char('n') => self.nodes = Some(0),
+            KeyCode::Char('t') => {
+                self.tools = Some(ToolPage::default());
+                self.session.load_tools();
+            }
+            KeyCode::Char('o') => self.details = if self.details.is_some() { None } else { Some(0) },
+            KeyCode::Down | KeyCode::Char('j') => select(&mut self.list, &self.rows, 1),
+            KeyCode::Up | KeyCode::Char('k') => select(&mut self.list, &self.rows, self.rows.len() - 1),
+            KeyCode::PageUp if self.details.is_some() => self.details = self.details.map(|n| n.saturating_sub(10)),
+            KeyCode::PageDown if self.details.is_some() => {
+                let last = self.detail_lines().len().saturating_sub(1);
+                self.details = self.details.map(|n| (n + 10).min(last));
+            }
+            KeyCode::PageUp => self.scroll = (self.scroll + 10).min(self.session.log.len().saturating_sub(1)),
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
+            KeyCode::Enter if self.session.running.is_none() => {
+                if let Some(action) = self.list.selected().and_then(|i| self.rows[i].2.clone()) {
+                    self.request(action);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Runs the action, or first shows its plan or a question if it has one.
+    fn request(&mut self, action: Action) {
+        if let Some(keys) = plan::settings_of(&action) {
+            self.session.load_facts(&action);
+            let fields = keys.iter().filter_map(|k| crate::settings::field(k));
+            let rows = std::iter::once(("Settings", crate::settings::CYAN, None))
+                .chain(fields.map(|f| (f.label, crate::settings::CYAN, Some(f))))
+                .collect();
+            self.review = Some(Review { action, settings: Settings::new(self.session.form(), rows), scroll: 0 });
+            return;
+        }
+        match self.session.confirmation(&action) {
+            Some(question) => self.confirm = Some((action, question)),
+            None => self.start(action),
+        }
+    }
+
+    fn on_review_key(&mut self, key: KeyCode) {
+        let Some(Review { action, settings, scroll }) = &mut self.review else { return };
+        if !settings.is_editing() {
+            match key {
+                KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => return self.review = None,
+                KeyCode::PageUp => return *scroll = scroll.saturating_sub(5),
+                KeyCode::PageDown => return *scroll += 5,
+                KeyCode::Char('b') => {
+                    if let Action::DiskExtend { backup, .. } = action {
+                        *backup = !*backup;
+                    }
+                    return;
+                }
+                KeyCode::Char('y') => {
+                    let Ok(form) = &mut settings.form else { return };
+                    if !matches!(self.session.plan(action, form), Some(Ok(_))) {
+                        return;
+                    }
+                    match self.session.save_and_start(action.clone(), form) {
+                        Ok(()) => {
+                            if let (Ok(old), Ok(new)) = (&mut self.settings.form, self.session.form()) {
+                                old.rebase(new);
+                            }
+                            self.review = None;
+                            self.show_output();
+                        }
+                        Err(e) => settings.message = format!("ERROR: {e}"),
+                    }
+                    return;
+                }
+                // These act on all settings, not only the ones shown here.
+                KeyCode::Char('s' | 'd') => return,
+                _ => {}
+            }
+        }
+        if settings.form.is_ok() && settings.rows.len() > 1 {
+            settings.on_key(key, &mut self.session);
+        }
+    }
+
+    fn draw_review(&mut self, f: &mut Frame) {
+        let Some(Review { action, settings, scroll }) = &mut self.review else { return };
+        let [body, message, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(f.area());
+        let plan = match &settings.form {
+            Ok(form) => self.session.plan(action, form),
+            Err(e) => Some(Err(e.clone())),
+        };
+        let mut text: Vec<Line> = match &plan {
+            None => vec!["Reading the current state...".dim().into()],
+            Some(Err(e)) => e.lines().map(|l| Line::from(l.to_string()).red()).collect(),
+            Some(Ok(plan)) => {
+                let steps = plan.steps.iter().enumerate().map(|(i, s)| Line::from(format!("{}. {s}", i + 1)));
+                steps.chain(plan.warnings.iter().map(|w| Line::from(format!("! {w}")).yellow())).collect()
+            }
+        };
+        let mut hint = String::from(if matches!(plan, Some(Ok(_))) { " y apply  Esc cancel  PgUp/PgDn scroll" } else { " Esc cancel" });
+        if let Action::DiskExtend { backup, .. } = action {
+            text.push(format!("Backup of the disk: {}", if *backup { "yes" } else { "NO" }).bold().into());
+            hint.push_str("  b backup on/off");
+        }
+        let count = settings.rows.len() as u16 - 1;
+        let height = if count == 0 || settings.form.is_err() { 0 } else { count + 3 };
+        let [top, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(body);
+        let block = block("").title(format!(" {}: what will be done ", action.title()).bold());
+        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).scroll((*scroll, 0)).block(block), top);
+        if height > 0 {
+            hint.push_str("  Up/Down select  Enter edit  Left/Right/Space change  r revert");
+            // Lists open over the plan, they need the room.
+            let area = if settings.is_editing() && settings.editing.is_none() { body } else { bottom };
+            settings.draw_in(f, area, message, footer, &hint);
+        } else {
+            f.render_widget(Line::from(hint).dim(), footer);
+        }
+    }
+
+    fn start(&mut self, action: Action) {
+        self.show_output();
+        self.session.start(action);
+    }
+
+    fn show_output(&mut self) {
+        self.scroll = 0;
+        self.details = None;
+        self.images.open = false;
+        self.nodes = None;
+        self.tools = None;
+    }
+
+    fn draw(&mut self, f: &mut Frame) {
+        if self.settings.open {
+            return self.settings.draw(f);
+        }
+        if self.review.is_some() {
+            return self.draw_review(f);
+        }
+        if self.nodes.is_some() {
+            self.draw_nodes(f);
+            return self.draw_confirm(f);
+        }
+        if self.tools.is_some() {
+            self.draw_tools(f);
+            return self.draw_confirm(f);
+        }
+        if self.images.open {
+            self.images.draw(f, &self.session);
+            return self.draw_confirm(f);
+        }
+        let [body, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
+        let [menu, right] = Layout::horizontal([Constraint::Length(34), Constraint::Fill(1)]).areas(body);
+        let status = self.status_lines();
+        let [top, log] =
+            Layout::vertical([Constraint::Length(status.len() as u16 + 2), Constraint::Fill(1)]).areas(right);
+
+        let items = self.rows.iter().map(|(title, color, action)| match action {
+            None => heading(title, *color),
+            Some(_) => ListItem::new(format!("  {title}")),
+        });
+        let list = List::new(items).block(block(" mkctl ")).highlight_style(Style::new().reversed());
+        f.render_stateful_widget(list, menu, &mut self.list);
+        f.render_widget(Paragraph::new(status).block(block(" Status ")), top);
+        match self.details {
+            None => self.draw_log(f, log),
+            Some(scroll) => {
+                let text = Paragraph::new(self.detail_lines()).scroll((scroll as u16, 0));
+                f.render_widget(text.block(block(" Details ")), log);
+            }
+        }
+
+        let hint = match &self.session.running {
+            Some(a) => format!(" Running: {}...  PgUp/PgDn scroll", a.title()),
+            None => " Up/Down select  Enter run  Tab settings  n nodes  i images  t tools  o details/output  PgUp/PgDn scroll  q quit".into(),
+        };
+        f.render_widget(Line::from(hint).dim(), footer);
+        self.draw_confirm(f);
+    }
+
+    fn cluster_nodes(&self) -> &[Node] {
+        match &self.session.status {
+            Some(Ok(s)) => &s.nodes,
+            _ => &[],
+        }
+    }
+
+    fn on_node_key(&mut self, key: KeyCode) {
+        if let Some((control_plane, text)) = &mut self.new_node {
+            match key {
+                KeyCode::Char(c) if c.is_ascii_digit() || c == ' ' => text.push(c),
+                KeyCode::Backspace => _ = text.pop(),
+                KeyCode::Esc => self.new_node = None,
+                KeyCode::Enter => {
+                    let numbers: Vec<u32> = text.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+                    if let [cpus, memory] = numbers[..] {
+                        let new = NewNodes { count: 1, control_plane: *control_plane, cpus, memory_mb: memory.into() };
+                        self.new_node = None;
+                        self.request(Action::NodeAdd(new));
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let last = self.cluster_nodes().len().saturating_sub(1);
+        let row = self.nodes.unwrap_or(0).min(last);
+        self.nodes = Some(row);
+        match key {
+            KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => self.nodes = None,
+            KeyCode::Down | KeyCode::Char('j') => self.nodes = Some((row + 1).min(last)),
+            KeyCode::Up | KeyCode::Char('k') => self.nodes = Some(row.saturating_sub(1)),
+            _ if self.session.running.is_some() || self.cluster_nodes().is_empty() => {}
+            KeyCode::Char('a') => self.new_node = Some((false, default_size())),
+            KeyCode::Char('c') if can_add_control_plane(self.cluster_nodes()) => {
+                self.new_node = Some((true, default_size()));
+            }
+            KeyCode::Char('d') if !self.cluster_nodes()[row].primary => {
+                self.request(Action::NodeRemove(self.cluster_nodes()[row].name.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_nodes(&self, f: &mut Frame) {
+        let [body, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
+        let items = self.cluster_nodes().iter().map(|n| {
+            let color = if n.ready { crate::settings::BLUE } else { crate::settings::RED };
+            let primary = if n.primary { ", primary" } else { "" };
+            let mut lines = vec![Line::from(vec![
+                format!("▌ {}", n.name).bold().fg(rgb(color)),
+                format!("  {}, {}{primary}, {}", n.state(), n.role(), n.ip).into(),
+            ])];
+            if !n.problems.is_empty() {
+                lines.push(Line::from(format!("  {}", n.problems.join(", "))).yellow());
+            }
+            for (label, value, share) in n.meters() {
+                let mut line = vec![format!("  {label:<10}").dim(), format!("{value:<26}").into()];
+                line.extend(bar(share, color));
+                lines.push(line.into());
+            }
+            let facts = std::iter::once(("Requests", n.requests())).chain(n.facts.iter().cloned());
+            lines.extend(facts.map(|(label, value)| Line::from(vec![format!("  {label:<10}").dim(), value.into()])));
+            lines.push(Line::default());
+            ListItem::new(lines)
+        });
+        let title = if self.cluster_nodes().is_empty() { " Nodes: shown while the cluster is running " } else { " Nodes " };
+        let list = List::new(items).block(block(title)).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)));
+        f.render_stateful_widget(list, body, &mut ListState::default().with_selected(self.nodes));
+        if let Some((_, text)) = &self.new_node {
+            let line = format!(" New node, CPUs and memory in MB: {text}█   Enter add  Esc cancel");
+            return f.render_widget(Line::from(line).bold(), footer);
+        }
+        let hint = if can_add_control_plane(self.cluster_nodes()) {
+            " Up/Down select  a add worker  c add control plane  d delete node  Tab back"
+        } else {
+            " Up/Down select  a add worker  d delete node  Tab back"
+        };
+        f.render_widget(Line::from(hint).dim(), footer);
+    }
+
+    fn tool_info(&self) -> Option<&ToolInfo> {
+        self.session.tools.as_ref()?.as_ref().ok()?.get(self.tools.as_ref()?.tool)
+    }
+
+    fn on_tool_key(&mut self, key: KeyCode) {
+        let info = self.tool_info();
+        let typed = self.tools.as_ref().map_or("", |p| &p.typed);
+        let versions: Vec<String> = info.map_or(vec![], |i| i.matching(typed).into_iter().map(String::from).collect());
+        let tool = info.map(|i| i.tool);
+        let idle = self.session.running.is_none();
+        let Some(page) = &mut self.tools else { return };
+        let last = versions.len().saturating_sub(1);
+        match key {
+            KeyCode::Esc | KeyCode::Char('q') => self.tools = None,
+            KeyCode::Tab | KeyCode::Left | KeyCode::Right => *page = ToolPage { tool: 1 - page.tool, ..Default::default() },
+            KeyCode::Down => page.row = (page.row + 1).min(last),
+            KeyCode::Up => page.row = page.row.saturating_sub(1),
+            KeyCode::PageDown => page.row = (page.row + 10).min(last),
+            KeyCode::PageUp => page.row = page.row.saturating_sub(10),
+            KeyCode::Char(c) if c.is_ascii_alphanumeric() || ".-".contains(c) => {
+                page.typed.push(c);
+                page.row = 0;
+            }
+            KeyCode::Backspace => {
+                page.typed.pop();
+                page.row = 0;
+            }
+            KeyCode::Enter if idle => {
+                // A version that is not in the list, such as a beta, is installed as typed.
+                let version = versions.get(page.row).cloned().unwrap_or(page.typed.clone());
+                if let Some(tool) = tool.filter(|_| !version.is_empty()) {
+                    self.request(Action::InstallTools(vec![(tool, version)]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_tools(&self, f: &mut Frame) {
+        let Some(page) = &self.tools else { return };
+        let mut top = vec![];
+        let mut items = vec![];
+        match (&self.session.tools, self.tool_info()) {
+            (Some(Err(e)), _) => top.push(Line::from(e.clone()).red()),
+            (_, None) => top.push("Loading...".into()),
+            (_, Some(info)) => {
+                for (path, version) in &info.copies {
+                    top.push(Line::from(vec![format!("{version:<12}").bold(), tools::short(path).dim()]));
+                }
+                if info.copies.is_empty() {
+                    top.push(note("Not installed".into()));
+                }
+                if let Err(e) = &info.available {
+                    top.push(note(format!("Cannot list versions, type one instead: {e}")));
+                }
+                let versions = info.matching(&page.typed);
+                let chosen = versions.get(page.row).copied().unwrap_or(&page.typed);
+                top.extend(info.warning(chosen).map(note));
+                items = versions
+                    .iter()
+                    .map(|v| format!(" {v}{}", if info.version() == Some(v) { "  installed" } else { "" }))
+                    .collect();
+            }
+        }
+        let [head, body, footer] =
+            Layout::vertical([Constraint::Length(top.len() as u16 + 2), Constraint::Fill(1), Constraint::Length(1)])
+                .areas(f.area());
+        let title = [" [kubectl]  minikube ", " kubectl  [minikube] "][page.tool];
+        f.render_widget(Paragraph::new(top).block(block(title)), head);
+        let list = List::new(items).block(block(" Versions ")).highlight_style(Style::new().reversed());
+        f.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(page.row)));
+        let hint = format!(" Version: {}█   Up/Down select  Enter install  Tab kubectl/minikube  Esc back", page.typed);
+        f.render_widget(Line::from(hint).dim(), footer);
+    }
+
+    fn draw_confirm(&self, f: &mut Frame) {
+        if let Some((_, question)) = &self.confirm {
+            let [area] = Layout::horizontal([Constraint::Max(84)]).flex(Flex::Center).areas(f.area());
+            let [area] = Layout::vertical([Constraint::Length(question.lines().count() as u16 + 5)]).flex(Flex::Center).areas(area);
+            f.render_widget(Clear, area);
+            let mut text: Vec<Line> = question.lines().map(Line::from).collect();
+            text.extend([Line::from(""), Line::from("y = yes, any other key = no").bold()]);
+            let block = block(" Confirm ").border_style(Color::Red);
+            f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block), area);
+        }
+    }
+
+    fn status_lines(&self) -> Vec<Line<'static>> {
+        match &self.session.status {
+            None => vec!["Loading...".into()],
+            Some(Err(e)) => vec![Line::from(e.clone()).red()],
+            Some(Ok(s)) => s
+                .rows
+                .iter()
+                .map(|(name, value)| Line::from(vec![format!("{name:<12}").dim(), value.clone().into()]))
+                .chain(s.warnings.iter().map(|w| Line::from(format!("! {w}")).yellow()))
+                .collect(),
+        }
+    }
+
+    fn detail_lines(&self) -> Vec<Line<'static>> {
+        let Some(Ok(status)) = &self.session.status else { return vec![] };
+        let mut out = vec![];
+        for section in &status.sections {
+            out.push(Line::from(format!("▌ {}", section.title)).bold().fg(rgb(section.color)));
+            let width = section.rows.iter().map(|r| r.name.chars().count()).max().unwrap_or(0) + 2;
+            for r in &section.rows {
+                let mut line = vec![format!("  {:<width$}", r.name).dim(), r.value.clone().into()];
+                if let Some(usage) = r.usage {
+                    line.extend(bar(usage, section.color));
+                }
+                out.push(line.into());
+            }
+        }
+        out
+    }
+
+    fn draw_log(&self, f: &mut Frame, area: Rect) {
+        let height = area.height.saturating_sub(2) as usize;
+        let end = self.session.log.len().saturating_sub(self.scroll);
+        let lines: Vec<Line> = self.session.log[end.saturating_sub(height)..end]
+            .iter()
+            .map(|l| {
+                let line = Line::from(l.as_str());
+                match line_kind(l) {
+                    LineKind::Heading => line.bold(),
+                    LineKind::Command => line.cyan(),
+                    LineKind::Ok => line.green(),
+                    LineKind::Error => line.red(),
+                    LineKind::Plain => line,
+                }
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines).block(block(" Output ")), area);
+    }
+}
+
+/// Something that can be ticked on the images page.
+struct Entry {
+    key: String,
+    name: String,
+    note: String,
+    host: bool,
+    locked: bool,
+}
+
+impl ImagePage {
+    fn entries(session: &Session) -> Vec<Entry> {
+        let Some(Ok(images)) = &session.images else { return vec![] };
+        let cluster = images.cluster.iter().map(|i| Entry {
+            key: i.id.clone(),
+            name: i.name().to_string(),
+            note: format!("{:>10}  {}", human_size(i.size), if i.used { "used" } else { "unused" }),
+            host: false,
+            locked: i.used,
+        });
+        let host = images.host.iter().flatten().map(|i| Entry {
+            key: i.name.clone(),
+            name: i.name.clone(),
+            note: format!("{:>10}", i.size),
+            host: true,
+            locked: false,
+        });
+        cluster.chain(host).collect()
+    }
+
+    /// Returns an action to run.
+    fn on_key(&mut self, key: KeyCode, session: &mut Session) -> Option<Action> {
+        if let Some((archive, text)) = &mut self.typing {
+            match key {
+                KeyCode::Char(c) => text.push(c),
+                KeyCode::Backspace => _ = text.pop(),
+                KeyCode::Esc => self.typing = None,
+                KeyCode::Enter => {
+                    let (archive, text) = (*archive, text.trim().to_string());
+                    self.typing = None;
+                    return match (text.is_empty(), archive) {
+                        (true, _) => None,
+                        (_, true) => Some(Action::ImageLoadArchive(text.into())),
+                        (_, false) => Some(Action::ImagePull(text)),
+                    };
+                }
+                _ => {}
+            }
+            return None;
+        }
+        let entries = Self::entries(session);
+        let last = entries.len().saturating_sub(1);
+        self.cursor = self.cursor.min(last);
+        let idle = session.running.is_none();
+        match key {
+            KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => self.open = false,
+            KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1).min(last),
+            KeyCode::Up | KeyCode::Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(e) = entries.get(self.cursor).filter(|e| !e.locked)
+                    && !self.picked.remove(&e.key)
+                {
+                    self.picked.insert(e.key.clone());
+                }
+            }
+            KeyCode::Char('u') => {
+                self.picked.extend(entries.into_iter().filter(|e| !e.host && !e.locked).map(|e| e.key));
+            }
+            KeyCode::Char('r') => session.load_images(),
+            KeyCode::Char('p') if idle => self.typing = Some((false, String::new())),
+            KeyCode::Char('a') if idle => self.typing = Some((true, String::new())),
+            KeyCode::Char('l') if idle => {
+                let names: Vec<_> =
+                    entries.into_iter().filter(|e| e.host && self.picked.contains(&e.key)).map(|e| e.key).collect();
+                return (!names.is_empty()).then_some(Action::ImageLoad(names));
+            }
+            KeyCode::Char('d') if idle => {
+                let Some(Ok(images)) = &session.images else { return None };
+                let list: Vec<_> =
+                    images.cluster.iter().filter(|i| !i.used && self.picked.contains(&i.id)).cloned().collect();
+                return (!list.is_empty()).then_some(Action::ImageRemove(list));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn draw(&mut self, f: &mut Frame, session: &Session) {
+        let [body, message, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(f.area());
+        let entries = Self::entries(session);
+        self.cursor = self.cursor.min(entries.len().saturating_sub(1));
+        let width = (body.width as usize).saturating_sub(32);
+        let (mut items, mut row) = (vec![], 0);
+        for (i, e) in entries.iter().enumerate() {
+            if i == 0 || entries[i - 1].host != e.host {
+                let (title, color) =
+                    if e.host { ("Docker images on this host", crate::settings::ORANGE) } else { ("In the cluster", crate::settings::BLUE) };
+                items.push(heading(title, color));
+            }
+            if i == self.cursor {
+                row = items.len();
+            }
+            let mark = if e.locked { "   " } else if self.picked.contains(&e.key) { "[x]" } else { "[ ]" };
+            let name: String = e.name.chars().take(width).collect();
+            items.push(ListItem::new(Line::from(vec![format!(" {mark} {name:<width$}").into(), e.note.clone().dim()])));
+        }
+        let title = if session.images_loading { " Images (loading) " } else { " Images " };
+        let list = List::new(items).block(block(title)).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)));
+        f.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(row)));
+        let note = match (&self.typing, &session.images) {
+            (Some((true, text)), _) => Line::from(format!(" Archive path: {text}█")).bold(),
+            (Some((false, text)), _) => Line::from(format!(" Image to pull: {text}█")).bold(),
+            (_, Some(Err(e))) => Line::from(format!(" {e}")).red(),
+            (_, Some(Ok(i))) if i.host.is_err() => Line::from(" Docker images on this host are not available").yellow(),
+            _ => Line::default(),
+        };
+        f.render_widget(note, message);
+        let hint = " Space select  u select unused  d delete  l load from host  p pull  a archive  r refresh  Tab back";
+        f.render_widget(Line::from(hint).dim(), footer);
+    }
+}
+
+/// Lists are edited on one line; `;` never separates items inside minikube values.
+const LIST_SEPARATOR: &str = "; ";
+
+impl Settings {
+    fn new(form: Result<Form, String>, rows: Vec<Row<&'static Field>>) -> Self {
+        let list = ListState::default().with_selected(Some(1));
+        Self { open: false, form, list, rows, editing: None, addons: None, classes: None, message: String::new() }
+    }
+
+    /// Keys go to a text or a list that is open inside the page.
+    fn is_editing(&self) -> bool {
+        self.editing.is_some() || self.addons.is_some() || self.classes.is_some()
+    }
+
+    fn on_key(&mut self, key: KeyCode, session: &mut Session) {
+        let Ok(form) = &mut self.form else {
+            self.open = false;
+            return;
+        };
+        let Some(field) = self.list.selected().and_then(|i| self.rows[i].2) else { return };
+        let value = form.values.get_mut(field.key).expect("every field has a value");
+        if let Some(page) = &mut self.classes {
+            if page.on_key(key, value) {
+                self.classes = None;
+            }
+            return;
+        }
+        if let Some((names, list)) = &mut self.addons {
+            let i = list.selected().unwrap_or(0);
+            match key {
+                KeyCode::Down | KeyCode::Char('j') => list.select(Some((i + 1) % names.len())),
+                KeyCode::Up | KeyCode::Char('k') => list.select(Some((i + names.len() - 1) % names.len())),
+                KeyCode::Char(' ') => toggle_item(value, &names[i]),
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => self.addons = None,
+                _ => {}
+            }
+            return;
+        }
+        if let Some(text) = &mut self.editing {
+            match key {
+                KeyCode::Char(c) => text.push(c),
+                KeyCode::Backspace => _ = text.pop(),
+                KeyCode::Enter => {
+                    *value = match field.kind {
+                        Kind::List => text.split(';').map(str::trim).collect::<Vec<_>>().join("\n"),
+                        _ => text.trim().to_string(),
+                    };
+                    self.editing = None;
+                }
+                KeyCode::Esc => self.editing = None,
+                _ => {}
+            }
+            return;
+        }
+        self.message.clear();
+        match key {
+            KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => self.open = false,
+            KeyCode::Down | KeyCode::Char('j') => select(&mut self.list, &self.rows, 1),
+            KeyCode::Up | KeyCode::Char('k') => select(&mut self.list, &self.rows, self.rows.len() - 1),
+            KeyCode::PageDown | KeyCode::PageUp => {
+                let tabs: Vec<usize> = (0..self.rows.len()).filter(|i| self.rows[*i].2.is_none()).collect();
+                let step = if key == KeyCode::PageDown { 1 } else { tabs.len() - 1 };
+                self.list.select(Some(tabs[(self.tab() + step) % tabs.len()] + 1));
+            }
+            KeyCode::Char('s') => {
+                self.message = session.save(form).unwrap_or_else(|e| format!("ERROR: {e}"));
+            }
+            KeyCode::Char('r') => form.revert(),
+            KeyCode::Char('d') => form.load_defaults(),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => match field.kind {
+                Kind::Addons => match &session.status {
+                    Some(Ok(Status { addons: Some(Ok(known)), .. })) if !known.is_empty() => {
+                        let mut names: Vec<_> = known.keys().cloned().collect();
+                        names.extend(value.lines().filter(|l| !known.contains_key(*l)).map(String::from));
+                        self.addons = Some((names, ListState::default().with_selected(Some(0))));
+                    }
+                    Some(Ok(Status { addons: Some(Err(e)), .. })) => self.message = format!("ERROR: {e}"),
+                    _ => self.message = "Still reading the addon list, try again".into(),
+                },
+                Kind::StorageClasses => self.classes = Some(ClassPage::default()),
+                Kind::Switch(_) => *value = (value != "true").to_string(),
+                Kind::InstallDir if key != KeyCode::Enter => {
+                    let dirs: Vec<_> = tools::search_dirs().iter().map(|d| tools::short(&d.path)).collect();
+                    let dirs: Vec<_> = dirs.iter().map(String::as_str).collect();
+                    if !dirs.is_empty() {
+                        cycle(value, &dirs, key == KeyCode::Left);
+                    }
+                }
+                Kind::Choice(options) => cycle(value, options, key == KeyCode::Left),
+                Kind::Suggest(options) if key != KeyCode::Enter => cycle(value, options, key == KeyCode::Left),
+                _ if matches!(key, KeyCode::Left | KeyCode::Right) => {}
+                _ => self.editing = Some(value.replace('\n', LIST_SEPARATOR)),
+            },
+            _ => {}
+        }
+    }
+
+    /// Index of the settings group the selected row belongs to; only that group is shown.
+    fn tab(&self) -> usize {
+        let selected = self.list.selected().unwrap_or(0);
+        self.rows[..=selected].iter().filter(|r| r.2.is_none()).count() - 1
+    }
+
+    fn draw(&mut self, f: &mut Frame) {
+        let [body, message, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(f.area());
+        let hint = " Up/Down select  PgUp/PgDn tab  Enter edit  Left/Right/Space change  s save  r revert  d defaults  Tab back";
+        self.draw_in(f, body, message, footer, hint);
+    }
+
+    fn draw_in(&mut self, f: &mut Frame, body: Rect, message: Rect, footer: Rect, keys: &str) {
+        let tab = self.tab();
+        let form = match &self.form {
+            Ok(form) => form,
+            Err(e) => {
+                let text = Paragraph::new(e.as_str()).red().wrap(Wrap { trim: true });
+                f.render_widget(text.block(block(" Settings: cannot read the config ")), body);
+                f.render_widget(Line::from(" Any key goes back").dim(), footer);
+                return;
+            }
+        };
+        let selected = self.list.selected();
+        let tabs: Vec<usize> = (0..self.rows.len()).filter(|i| self.rows[*i].2.is_none()).collect();
+        let (start, end) = (tabs[tab], tabs.get(tab + 1).copied().unwrap_or(self.rows.len()));
+        let shown = self.rows.iter().enumerate().take(end).skip(start);
+        let items = shown.map(|(i, (label, color, field))| {
+            let Some(field) = field else { return heading(label, *color) };
+            let mark = if form.is_changed(field.key) { "•" } else { " " };
+            let value = &form.values[field.key];
+            let shown = match (&self.editing, field.kind) {
+                (Some(text), _) if selected == Some(i) => Span::from(format!("{text}█")).bold(),
+                (_, Kind::Switch(_)) if value == "true" => "on".fg(rgb(*color)),
+                (_, Kind::Switch(_)) => "off".dim(),
+                (_, Kind::StorageClasses) => {
+                    let classes = storage::from_form(value);
+                    let names: Vec<_> = classes.iter().filter(|c| c.enabled).map(|c| c.name.as_str()).collect();
+                    if names.is_empty() { "(none)".dim() } else { names.join(LIST_SEPARATOR).into() }
+                }
+                _ if value.is_empty() => format!("({})", if field.hint.is_empty() { "not set" } else { field.hint }).dim(),
+                _ => value.replace('\n', LIST_SEPARATOR).into(),
+            };
+            ListItem::new(Line::from(vec![mark.fg(rgb(*color)), format!(" {label:<36}").into(), shown]))
+        });
+        let all = tabs.len() > 1;
+        let mut frame = block(if all { " Settings " } else { "" });
+        if all {
+            frame = frame.title(format!(" {} of {} ", tab + 1, tabs.len()).dim());
+        }
+        let list = List::new(items).block(frame).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)));
+        let mut state = ListState::default().with_selected(selected.map(|s| s - start));
+        f.render_stateful_widget(list, body, &mut state);
+        if let Some(field) = self.rows[start..end].iter().filter_map(|r| r.2).find(|f| f.kind == Kind::InstallDir) {
+            let [_, area] = Layout::vertical([Constraint::Length(4), Constraint::Fill(1)]).areas(body);
+            draw_dirs(f, area.inner(Margin::new(2, 1)), &form.values[field.key]);
+        }
+        let note = match (self.message.as_str(), form.dirty()) {
+            ("", true) if !all => Line::from(" The changed settings are saved when you apply").yellow(),
+            ("", false) if !all => Line::default(),
+            ("", true) => Line::from(" Unsaved changes").yellow(),
+            ("", false) => Line::from(" Cluster parameters are used when a new cluster is deployed").dim(),
+            (m, _) if m.starts_with("ERROR") => Line::from(format!(" {m}")).red(),
+            (m, _) => Line::from(format!(" {m}")).green(),
+        };
+        let addon = self.addons.as_ref().and_then(|(names, list)| names.get(list.selected()?));
+        let about = addon.and_then(|name| addon_hint(name)).map(|hint| Line::from(format!(" {hint}")).cyan());
+        f.render_widget(about.unwrap_or(note), message);
+        let hint = match &self.editing {
+            _ if self.addons.is_some() => " Up/Down select  Space tick  Enter done",
+            Some(_) => " Type the value (separate list items with ;)  Enter accept  Esc cancel",
+            None => keys,
+        };
+        f.render_widget(Line::from(hint).dim(), footer);
+        if let Some(page) = &self.classes {
+            return page.draw(f, body, message, footer, &form.values["storage_classes"], &form.values["addons"]);
+        }
+        if let Some((names, list)) = &mut self.addons {
+            let value = &form.values["addons"];
+            let items = names.iter().map(|n| {
+                ListItem::new(format!(" [{}] {n}", if value.lines().any(|l| l == n) { "x" } else { " " }))
+            });
+            let [area] = Layout::horizontal([Constraint::Max(50)]).flex(Flex::Center).areas(body);
+            let [area] = Layout::vertical([Constraint::Max(names.len() as u16 + 2)]).flex(Flex::Center).areas(area);
+            f.render_widget(Clear, area);
+            let list_widget = List::new(items).block(block(" Addons ")).highlight_style(Style::new().reversed());
+            f.render_stateful_widget(list_widget, area, list);
+        }
+    }
+}
+
+impl ClassPage {
+    /// Returns true to close the editor.
+    fn on_key(&mut self, key: KeyCode, value: &mut String) -> bool {
+        let mut classes = storage::from_form(value);
+        let (back, down) = match key {
+            KeyCode::Up | KeyCode::Char('k') => (true, false),
+            KeyCode::Down | KeyCode::Char('j') => (false, true),
+            _ => (false, false),
+        };
+        let step = |i: usize, n: usize| if back { i.saturating_sub(1) } else { (i + usize::from(down)).min(n.saturating_sub(1)) };
+        if let Some(text) = &mut self.text {
+            let field = &FIELDS[self.field.unwrap_or(0)];
+            match key {
+                KeyCode::Char(c) => text.push(c),
+                KeyCode::Backspace => _ = text.pop(),
+                KeyCode::Esc => self.text = None,
+                KeyCode::Enter => {
+                    let text = match field.kind {
+                        Kind::List => text.split(';').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"),
+                        _ => text.trim().to_string(),
+                    };
+                    classes[self.class].set(field.key, &text);
+                    self.text = None;
+                }
+                _ => {}
+            }
+        } else if let Some(i) = self.template {
+            self.template = Some(step(i, TEMPLATES.len()));
+            match key {
+                KeyCode::Enter => {
+                    storage::add(&mut classes, i);
+                    *self = Self { class: classes.len() - 1, field: Some(0), ..Self::default() };
+                }
+                KeyCode::Esc | KeyCode::Char('q') => self.template = None,
+                _ => {}
+            }
+        } else if let Some(i) = self.field {
+            self.field = Some(step(i, FIELDS.len()));
+            let field = &FIELDS[i];
+            let mut now = classes[self.class].get(field.key);
+            match key {
+                KeyCode::Esc | KeyCode::Char('q') => self.field = None,
+                KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => {
+                    match field.kind {
+                        Kind::Switch(_) => now = (now != "true").to_string(),
+                        Kind::Choice(options) => cycle(&mut now, options, key == KeyCode::Left),
+                        _ => self.text = Some(now.replace('\n', LIST_SEPARATOR)),
+                    }
+                    classes[self.class].set(field.key, &now);
+                }
+                _ => {}
+            }
+        } else {
+            self.class = step(self.class, classes.len());
+            match key {
+                KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => return true,
+                KeyCode::Char('a') => self.template = Some(0),
+                _ if classes.is_empty() => {}
+                KeyCode::Enter => self.field = Some(0),
+                KeyCode::Char(' ') => classes[self.class].enabled ^= true,
+                KeyCode::Char('d') => {
+                    classes.remove(self.class);
+                    self.class = self.class.min(classes.len().saturating_sub(1));
+                }
+                _ => {}
+            }
+        }
+        if classes != storage::from_form(value) {
+            *value = storage::to_form(&classes);
+        }
+        false
+    }
+
+    fn draw(&self, f: &mut Frame, body: Rect, message: Rect, footer: Rect, value: &str, addons: &str) {
+        let classes = storage::from_form(value);
+        let addons: Vec<&str> = addons.lines().collect();
+        let (title, items, row, hint): (_, Vec<Line>, _, _) = if let Some(i) = self.template {
+            let items = TEMPLATES.iter().map(|t| format!(" {t}").into()).collect();
+            (" Template for the new class ".to_string(), items, i, " Up/Down select  Enter add  Esc cancel")
+        } else if let Some(i) = self.field {
+            let class = &classes[self.class];
+            let show = |(at, field): (usize, &Field)| {
+                let now = class.get(field.key);
+                let shown = match &self.text {
+                    Some(text) if at == i => format!("{text}█").bold(),
+                    _ if now.is_empty() => format!("({})", field.hint).dim(),
+                    _ if now == "true" => "on".green(),
+                    _ if now == "false" => "off".dim(),
+                    _ => now.replace('\n', LIST_SEPARATOR).into(),
+                };
+                Line::from(vec![format!(" {:<36}", field.label).into(), shown])
+            };
+            let hint = match self.text {
+                Some(_) => " Type the value (separate list items with ;)  Enter accept  Esc cancel",
+                None => " Up/Down select  Enter edit  Left/Right/Space change  Esc back",
+            };
+            (format!(" Storage class {} ", class.name), FIELDS.iter().enumerate().map(show).collect(), i, hint)
+        } else {
+            let show = |c: &storage::StorageClass| {
+                let mark = if c.enabled { "x" } else { " " };
+                let default = if c.default { "  default" } else { "" };
+                Line::from(vec![format!(" [{mark}] {:<26}", c.name).into(), c.provisioner.clone().dim(), default.green()])
+            };
+            let hint = " Up/Down select  Space tick  Enter edit  a add from a template  d remove  Esc done";
+            (" Storage classes ".to_string(), classes.iter().map(show).collect(), self.class, hint)
+        };
+        f.render_widget(Clear, body);
+        let list = List::new(items).block(block("").title(title.bold())).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)));
+        f.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(row)));
+        let warning = classes.get(self.class).and_then(|c| c.warning(&addons)).map(|w| note(format!(" {w}")));
+        f.render_widget(Clear, message);
+        f.render_widget(warning.unwrap_or_default(), message);
+        f.render_widget(Clear, footer);
+        f.render_widget(Line::from(hint).dim(), footer);
+    }
+}
+
+/// Folders searched for commands, in order, with the chosen one marked.
+fn draw_dirs(f: &mut Frame, area: Rect, chosen: &str) {
+    let dirs = tools::search_dirs();
+    let mut lines: Vec<Line> = tools::dir_warnings(&dirs, chosen).into_iter().map(note).collect();
+    lines.push("Folders searched for commands, the first match is used (Left/Right picks one):".into());
+    let chosen = tools::expand(chosen);
+    lines.extend(dirs.iter().enumerate().map(|(i, d)| {
+        let mark = if d.path == chosen { ">" } else { " " };
+        let path = format!("{mark}{:>3}. {}  ", i + 1, tools::short(&d.path));
+        let path = if d.path == chosen { path.bold() } else { path.into() };
+        Line::from(vec![path, if d.tools.is_empty() { d.note().dim() } else { d.note().green() }])
+    }));
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+fn cycle(value: &mut String, options: &[&str], back: bool) {
+    let n = options.len();
+    *value = match options.iter().position(|o| o == value) {
+        Some(i) => options[(i + if back { n - 1 } else { 1 }) % n].to_string(),
+        None => options[0].to_string(),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::images::{HostImage, Image, Images};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn screen(app: &mut Tui) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(110, 34)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn destroy_asks_first_and_other_keys_cancel() {
+        let mut app = Tui::new(Session::new(None));
+        app.session.status = Some(Ok(Status {
+            running: true,
+            rows: vec![("Host", "Running".into())],
+            warnings: vec!["DNS is stale".into()],
+            ..Status::default()
+        }));
+        let destroy = app.rows.iter().position(|r| r.2 == Some(Action::Destroy)).unwrap();
+        app.list.select(Some(destroy));
+        assert!(!app.on_key(KeyCode::Enter));
+        assert!(app.confirm.is_some() && app.session.running.is_none());
+        let screen = screen(&mut app);
+        for text in ["Delete cluster", "Running", "DNS is stale", "Host DNS"] {
+            assert!(screen.contains(text), "missing {text}");
+        }
+        app.on_key(KeyCode::Enter);
+        assert!(app.confirm.is_none() && app.session.running.is_none());
+    }
+
+    #[test]
+    fn an_action_shows_its_plan_and_settings_first() {
+        let mut app = Tui::new(Session::new(None));
+        let open = |app: &mut Tui, action: Action| {
+            app.request(action);
+            app.review.as_mut().unwrap().settings.form = Ok(Form::new(crate::config::Config::default()));
+            app.session.facts_ready();
+        };
+        open(&mut app, Action::ServiceAccount);
+        let text = screen(&mut app);
+        assert!(text.contains("1. Create service account mkctl-admin") && text.contains("Token lifetime"), "{text}");
+        // The plan follows the settings.
+        app.on_key(KeyCode::Enter);
+        "-y".chars().for_each(|c| _ = app.on_key(KeyCode::Char(c)));
+        app.on_key(KeyCode::Enter);
+        assert!(screen(&mut app).contains("1. Create service account mkctl-admin-y"));
+        app.on_key(KeyCode::Esc);
+        assert!(app.review.is_none() && app.session.running.is_none());
+
+        open(&mut app, Action::DiskExtend { size_gb: None, backup: true });
+        app.on_key(KeyCode::Char('b'));
+        assert!(screen(&mut app).contains("NO backup"));
+        app.on_key(KeyCode::Esc);
+
+        // Has no settings.
+        open(&mut app, Action::DnsRestore);
+        app.on_key(KeyCode::Down);
+        app.on_key(KeyCode::Enter);
+        assert!(screen(&mut app).contains("Switch on systemd-resolved") && app.session.running.is_none());
+    }
+
+    #[test]
+    fn a_version_is_found_by_typing() {
+        use crate::tools::{TOOLS, tests::sample};
+        let mut app = Tui::new(Session::new(None));
+        app.tools = Some(ToolPage::default());
+        app.session.tools = Some(Ok(TOOLS.map(sample).into()));
+        app.on_key(KeyCode::Tab);
+        "1.35".chars().for_each(|c| _ = app.on_key(KeyCode::Char(c)));
+        let text = screen(&mut app);
+        assert!(text.contains("[minikube]") && text.contains("1.35.1") && !text.contains("1.38.0"));
+        app.on_key(KeyCode::Tab);
+        assert!(screen(&mut app).contains("1.37.3  installed"));
+        app.on_key(KeyCode::Esc);
+        assert!(app.tools.is_none());
+    }
+
+    #[test]
+    fn install_folder_is_picked_from_the_search_order() {
+        let mut app = Tui::new(Session::new(None));
+        app.on_key(KeyCode::Tab);
+        app.on_key(KeyCode::PageUp);
+        assert!(screen(&mut app).contains("Folders searched for commands"));
+        app.on_key(KeyCode::Right);
+        let picked = app.settings.form.as_ref().unwrap().values["install_dir"].clone();
+        assert!(tools::search_dirs().iter().any(|d| d.path == tools::expand(&picked)));
+    }
+
+    #[test]
+    fn storage_classes_are_added_and_edited() {
+        let mut app = Tui::new(Session::new(None));
+        app.settings.form = Ok(Form::new(crate::config::Config::default()));
+        app.on_key(KeyCode::Tab);
+        let row = app.settings.rows.iter().position(|r| r.2.is_some_and(|f| f.key == "storage_classes")).unwrap();
+        app.settings.list.select(Some(row));
+        assert!(screen(&mut app).contains("efs-sc; gp3"));
+        let mut press = |keys: &[KeyCode]| keys.iter().for_each(|k| _ = app.on_key(*k));
+        // Untick efs-sc, then add a local-path class, rename it and make it keep volumes.
+        press(&[KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('a'), KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+        press(&[KeyCode::Enter, KeyCode::Char('j'), KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Right]);
+        let text = screen(&mut app);
+        assert!(text.contains("my-local-pathj") && text.contains("Retain") && text.contains("storage-provisioner-rancher addon"));
+        app.on_key(KeyCode::Esc);
+        assert!(screen(&mut app).contains("[ ] efs-sc"));
+        app.on_key(KeyCode::Esc);
+        assert!(screen(&mut app).contains("gp3; my-local-pathj"));
+        let cfg = app.settings.form.as_ref().unwrap().to_config().unwrap();
+        assert_eq!((cfg.storage_classes.len(), cfg.storage_classes[2].reclaim_policy.as_str()), (3, "Retain"));
+    }
+
+    #[test]
+    fn selection_skips_headings_and_wraps() {
+        let mut app = Tui::new(Session::new(None));
+        for _ in 0..app.rows.len() {
+            app.on_key(KeyCode::Up);
+            assert!(app.rows[app.list.selected().unwrap()].2.is_some());
+        }
+    }
+
+    #[test]
+    fn settings_are_edited_and_saved() {
+        let dir = std::env::temp_dir().join(format!("mkctl-tui-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        crate::config::Config::default().save(&path).unwrap();
+        let mut app = Tui::new(Session::new(Some(path.clone())));
+        app.on_key(KeyCode::Tab);
+        let mut edit = |key: &str, keys: &[KeyCode]| {
+            let row = app.settings.rows.iter().position(|r| r.2.is_some_and(|f| f.key == key)).unwrap();
+            app.settings.list.select(Some(row));
+            keys.iter().for_each(|k| _ = app.on_key(*k));
+        };
+        edit("cpus", &[KeyCode::Enter, KeyCode::Backspace, KeyCode::Char('6'), KeyCode::Enter]);
+        edit("memory", &[KeyCode::Enter, KeyCode::Char('x'), KeyCode::Esc]);
+        edit("ha", &[KeyCode::Char(' ')]);
+        edit("driver", &[KeyCode::Right]);
+        let mut list = vec![KeyCode::Enter];
+        list.extend("a=1; b=2,3".chars().map(KeyCode::Char));
+        list.push(KeyCode::Enter);
+        edit("extra-config", &list);
+        assert!(screen(&mut app).contains("Unsaved changes"));
+        app.on_key(KeyCode::Char('s'));
+        println!("{}", screen(&mut app));
+        let cfg = crate::config::Config::load(Some(&path)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(app.settings.message.starts_with("Saved"), "{}", app.settings.message);
+        assert_eq!((cfg.cpus, cfg.memory.as_str(), cfg.driver.as_str()), (6, "16G", "qemu2"));
+        assert_eq!(cfg.flags["ha"], true);
+        assert_eq!(cfg.flags["extra-config"], serde_json::json!(["a=1", "b=2,3"]));
+        app.on_key(KeyCode::Tab);
+        assert!(!app.settings.open);
+    }
+
+    #[test]
+    fn settings_show_one_tab_at_a_time() {
+        let mut app = Tui::new(Session::new(None));
+        app.settings.form = Ok(Form::new(crate::config::Config::default()));
+        app.on_key(KeyCode::Tab);
+        for group in GROUPS {
+            let s = screen(&mut app);
+            assert!(s.contains(&format!("▌ {}", group.title)) && s.matches('▌').count() == 1, "{s}");
+            app.on_key(KeyCode::PageDown);
+        }
+        assert_eq!(app.settings.tab(), 0);
+        app.on_key(KeyCode::PageUp);
+        assert_eq!(app.settings.tab(), GROUPS.len() - 1);
+    }
+
+    #[test]
+    fn any_added_node_can_be_deleted_but_not_the_primary() {
+        let mut app = Tui::new(Session::new(None));
+        let node = |name: &str, primary| Node { name: name.into(), primary, ready: true, vm: "Running".into(), ..Node::default() };
+        let nodes = vec![node("mk", true), node("mk-m02", false), node("mk-m03", false)];
+        app.session.status = Some(Ok(Status { nodes, ..Status::default() }));
+        app.on_key(KeyCode::Char('n'));
+        app.on_key(KeyCode::Char('d'));
+        assert!(app.confirm.is_none());
+        app.on_key(KeyCode::Char('c'));
+        assert!(app.session.running.is_none());
+        app.on_key(KeyCode::Char('a'));
+        assert!(screen(&mut app).contains("memory in MB: 4 4096"));
+        app.on_key(KeyCode::Esc);
+        app.on_key(KeyCode::Down);
+        app.on_key(KeyCode::Char('d'));
+        assert_eq!(app.confirm.as_ref().unwrap().0, Action::NodeRemove("mk-m02".into()));
+        let s = screen(&mut app);
+        assert!(s.contains("mk-m03") && s.contains("Delete node"), "{s}");
+        app.on_key(KeyCode::Esc);
+        assert!(app.confirm.is_none() && app.session.running.is_none());
+    }
+
+    #[test]
+    fn images_are_picked_and_only_unused_deleted() {
+        let mut app = Tui::new(Session::new(None));
+        let image = |id: &str, used| Image {
+            id: id.into(),
+            tags: vec![format!("test/{id}:1")],
+            digests: vec![],
+            size: 5_000_000,
+            used,
+        };
+        app.session.images = Some(Ok(Images {
+            cluster: vec![image("old", false), image("busy", true)],
+            host: Ok(vec![HostImage { name: "local/app:dev".into(), size: "9MB".into() }]),
+        }));
+        app.images.open = true;
+        for key in [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' ')] {
+            app.on_key(key);
+        }
+        let s = screen(&mut app);
+        assert!(s.contains("[x] test/old:1") && s.contains("[x] local/app:dev") && s.contains("5.0 MB"), "{s}");
+        let load = app.images.on_key(KeyCode::Char('l'), &mut app.session);
+        assert_eq!(load, Some(Action::ImageLoad(vec!["local/app:dev".into()])));
+        app.on_key(KeyCode::Char('d'));
+        let Some((Action::ImageRemove(list), _)) = &app.confirm else { panic!("no confirmation") };
+        assert_eq!(list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["old"]);
+        assert!(screen(&mut app).contains("Delete 1 images"));
+        app.on_key(KeyCode::Char('n'));
+        assert!(app.confirm.is_none() && app.session.running.is_none());
+    }
+
+    #[test]
+    fn addons_are_ticked_from_the_minikube_list() {
+        let mut app = Tui::new(Session::new(None));
+        app.settings.form = Ok(Form::new(crate::config::Config::default()));
+        let known = [("dashboard".to_string(), false), ("registry".to_string(), true)].into();
+        app.session.status = Some(Ok(Status { addons: Some(Ok(known)), ..Status::default() }));
+        app.on_key(KeyCode::Tab);
+        let row = app.settings.rows.iter().position(|r| r.2.is_some_and(|f| f.key == "addons")).unwrap();
+        app.settings.list.select(Some(row));
+        app.on_key(KeyCode::Enter);
+        app.on_key(KeyCode::Char(' '));
+        assert!(screen(&mut app).contains("[x] dashboard"));
+        assert!(screen(&mut app).contains("Official Kubernetes web dashboard"));
+        app.on_key(KeyCode::Enter);
+        let cfg = app.settings.form.as_ref().unwrap().to_config().unwrap();
+        assert!(cfg.addons.contains(&"dashboard".to_string()) && !cfg.addons.contains(&"registry".to_string()));
+    }
+}

@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release runs the same jobs and publishes their packages.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: make lint
+      - run: make test
+
+  build:
+    # The oldest system available: packages need the glibc they were built with, or a newer one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dpkg-dev rpm
+      # Only downloads are cached, so that packages are always built from scratch.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/registry
+          key: build-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: make dist
+      - name: Install the package and start the command
+        run: |
+          sudo apt-get install -y --no-install-recommends ./target/dist/mkctl_*.deb
+          mkctl --version
+          mkctl config
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: target/dist/
+          if-no-files-found: error

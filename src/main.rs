@@ -1,0 +1,410 @@
+mod config;
+mod gui;
+mod images;
+mod info;
+mod ingress_dns;
+mod nodes;
+mod ops;
+mod plan;
+mod root;
+mod run;
+mod session;
+mod settings;
+mod storage;
+mod tools;
+mod tui;
+
+use anyhow::{Result, bail, anyhow};
+use clap::{Parser, Subcommand};
+use config::Config;
+use ops::Action;
+use run::Runner;
+use std::io::{IsTerminal, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use tools::Tool;
+use std::process::Command;
+use std::sync::Arc;
+
+/// Manage a local minikube cluster from the command line, a text UI or a window.
+#[derive(Parser)]
+#[command(version, arg_required_else_help = true)]
+struct Cli {
+    /// Config file [default: ~/.config/mkctl/config.toml, then ./mkctl.toml]
+    #[arg(short, long, global = true)]
+    config: Option<PathBuf>,
+    /// Do not ask for confirmation
+    #[arg(short, long, global = true)]
+    yes: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Open the text interface
+    Tui,
+    /// Open the graphical interface
+    Gui {
+        /// Start on the settings page
+        #[arg(long)]
+        settings: bool,
+        /// Start on the images page
+        #[arg(long, conflicts_with = "settings")]
+        images: bool,
+        /// Start on the nodes page
+        #[arg(long, conflicts_with_all = ["settings", "images"])]
+        nodes: bool,
+        /// Start on the page with kubectl and minikube versions
+        #[arg(long, conflicts_with_all = ["settings", "images", "nodes"])]
+        tools: bool,
+    },
+    /// Show cluster state and differences from the config
+    Status,
+    /// Print the effective config
+    Config,
+    /// Create the cluster and set up addons, storage, metrics and DNS
+    Deploy,
+    /// Start a stopped cluster
+    Start,
+    /// Stop the cluster
+    Stop,
+    /// Delete the cluster and its data
+    Destroy,
+    /// Open a shell in the control plane VM
+    Shell,
+    /// Add or remove nodes
+    #[command(subcommand)]
+    Node(NodeCmd),
+    /// Enable the selected addons and the chosen ingress DNS, disable the rest
+    Addons {
+        /// Only list the addons minikube offers
+        #[arg(long)]
+        list: bool,
+    },
+    /// List, pull, load and delete images in the cluster
+    #[command(subcommand)]
+    Image(ImageCmd),
+    /// Apply the storage classes selected in the settings, delete deselected ones added before
+    Storage {
+        /// Only show the classes from the settings and the ones in the cluster
+        #[arg(long)]
+        list: bool,
+        /// Only print templates to paste into the settings file
+        #[arg(long, conflicts_with = "list")]
+        templates: bool,
+    },
+    /// Install metrics-server
+    Metrics,
+    /// Point host DNS at the cluster, or undo it
+    #[command(subcommand)]
+    Dns(DnsCmd),
+    /// Create a cluster-admin service account and save its token
+    Token,
+    /// Query the API server with the saved token
+    ApiCheck,
+    /// Grow the VM disk (kvm2, single node); restarts the cluster
+    DiskExtend {
+        /// Target size in GiB [default: disk_gb from the config]
+        #[arg(long)]
+        size_gb: Option<u64>,
+        #[arg(long)]
+        no_backup: bool,
+    },
+    /// Install kubectl and minikube, both unless one is named
+    Install {
+        /// Version such as 1.37.3, or "latest" [default: the cluster version from the settings]
+        #[arg(long, value_name = "VERSION")]
+        kubectl: Option<String>,
+        /// Version such as 1.38.1, or "latest" [default: latest]
+        #[arg(long, value_name = "VERSION")]
+        minikube: Option<String>,
+        /// Folder to install into [default: install_dir from the settings]
+        #[arg(long)]
+        dir: Option<String>,
+        /// Only show the installed copies and the versions to choose from
+        #[arg(long, conflicts_with_all = ["kubectl", "minikube"])]
+        list: bool,
+    },
+    #[command(subcommand, hide = true)]
+    Root(root::RootCmd),
+}
+
+#[derive(Subcommand)]
+enum NodeCmd {
+    /// List nodes with their resources
+    List,
+    /// Add nodes
+    Add {
+        #[arg(long, default_value_t = 1)]
+        count: u32,
+        /// Add control planes; only for clusters created as highly available
+        #[arg(long)]
+        control_plane: bool,
+        #[arg(long, default_value_t = 4)]
+        cpus: u32,
+        /// Memory of each node in MB
+        #[arg(long, default_value_t = 4096)]
+        memory_mb: u64,
+    },
+    /// Delete any added node, by the name `node list` shows
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum ImageCmd {
+    /// List images in the cluster and whether they are used
+    List,
+    /// Pull an image from a registry into the cluster
+    Pull { image: String },
+    /// Copy images from the local Docker into the cluster
+    Load {
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Load an archive made with `docker save`
+    LoadArchive { file: PathBuf },
+    /// Delete images by name; ones in use are refused
+    Remove {
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Delete the images no pod or workload uses
+    Prune,
+}
+
+#[derive(Subcommand)]
+enum DnsCmd {
+    /// Resolve the configured domains through the cluster
+    Setup,
+    /// Go back to systemd-resolved
+    Restore,
+}
+
+fn main() {
+    if let Err(e) = run(Cli::parse()) {
+        eprintln!("ERROR: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let runner = Runner { sink: Arc::new(|line| println!("{line}")), elevate: "sudo" };
+    let mut install_dir = None;
+    let action = match cli.cmd {
+        Cmd::Root(cmd) => return root::execute(cmd, &runner),
+        Cmd::Tui => return tui::run(cli.config),
+        Cmd::Gui { settings, images, nodes, tools } => {
+            let page = match (settings, images, nodes, tools) {
+                (true, ..) => gui::Page::Settings,
+                (_, true, ..) => gui::Page::Images,
+                (.., true, _) => gui::Page::Nodes,
+                (.., true) => gui::Page::Tools,
+                _ => gui::Page::Cluster,
+            };
+            return gui::run(cli.config, page);
+        },
+        Cmd::Status => return print_status(&Config::load(cli.config.as_deref())?),
+        Cmd::Config => {
+            print!("{}", toml::to_string(&Config::load(cli.config.as_deref())?)?);
+            return Ok(());
+        }
+        Cmd::Shell => {
+            let cfg = Config::load(cli.config.as_deref())?;
+            return Err(Command::new("minikube").args(["-p", &cfg.profile, "ssh"]).exec().into());
+        }
+        Cmd::Deploy => Action::Deploy,
+        Cmd::Start => Action::Start,
+        Cmd::Stop => Action::Stop,
+        Cmd::Destroy => Action::Destroy,
+        Cmd::Node(NodeCmd::List) => {
+            let status = ops::status(&Config::load(cli.config.as_deref())?);
+            for w in &status.warnings {
+                eprintln!("WARNING: {w}");
+            }
+            for n in &status.nodes {
+                println!("{}  {}, {}, {}", n.name, n.state(), n.role(), n.ip);
+                for (label, value, share) in n.meters() {
+                    println!("  {label:<10}{value} ({:.0}%)", share * 100.0);
+                }
+                println!("  {:<10}{}", "Requests", n.requests());
+                for (label, value) in &n.facts {
+                    println!("  {label:<10}{value}");
+                }
+            }
+            return Ok(());
+        }
+        Cmd::Node(NodeCmd::Add { count, control_plane, cpus, memory_mb }) => {
+            Action::NodeAdd(nodes::NewNodes { count, control_plane, cpus, memory_mb })
+        }
+        Cmd::Node(NodeCmd::Remove { name }) => Action::NodeRemove(name),
+        Cmd::Addons { list: true } => {
+            let cfg = Config::load(cli.config.as_deref())?;
+            for (name, on) in ops::addon_list(&cfg)? {
+                let selected = if cfg.addons.contains(&name) { "[x]" } else { "[ ]" };
+                let hint = settings::addon_hint(&name).unwrap_or_default();
+                println!("{selected} {name:<28} {:<10} {hint}", if on { "(enabled)" } else { "" });
+            }
+            return Ok(());
+        }
+        Cmd::Addons { list: false } => Action::Addons,
+        Cmd::Image(ImageCmd::List) => {
+            for i in images::cluster_images(&Config::load(cli.config.as_deref())?)? {
+                let state = if i.used { "used" } else { "unused" };
+                println!("{state:<8}{:>10}  {}", images::human_size(i.size), i.name());
+            }
+            return Ok(());
+        }
+        Cmd::Image(ImageCmd::Pull { image }) => Action::ImagePull(image),
+        Cmd::Image(ImageCmd::Load { images }) => Action::ImageLoad(images),
+        Cmd::Image(ImageCmd::LoadArchive { file }) => Action::ImageLoadArchive(file),
+        Cmd::Image(ImageCmd::Remove { images }) => {
+            let mut list = images::cluster_images(&Config::load(cli.config.as_deref())?)?;
+            for name in &images {
+                anyhow::ensure!(list.iter().any(|i| i.matches(name)), "no image {name:?} in the cluster");
+            }
+            list.retain(|i| images.iter().any(|name| i.matches(name)));
+            Action::ImageRemove(list)
+        }
+        Cmd::Image(ImageCmd::Prune) => {
+            let mut list = images::cluster_images(&Config::load(cli.config.as_deref())?)?;
+            list.retain(|i| !i.used);
+            if list.is_empty() {
+                println!("No unused images");
+                return Ok(());
+            }
+            Action::ImageRemove(list)
+        }
+        Cmd::Storage { list: true, .. } => return print_storage(&Config::load(cli.config.as_deref())?),
+        Cmd::Storage { templates: true, .. } => {
+            for (i, title) in storage::TEMPLATES.iter().enumerate() {
+                println!("# {title}\n[[storage_classes]]\n{}", toml::to_string(&storage::template(i))?);
+            }
+            return Ok(());
+        }
+        Cmd::Storage { .. } => Action::StorageClasses,
+        Cmd::Metrics => Action::MetricsServer,
+        Cmd::Dns(DnsCmd::Setup) => Action::DnsSetup,
+        Cmd::Dns(DnsCmd::Restore) => Action::DnsRestore,
+        Cmd::Token => Action::ServiceAccount,
+        Cmd::ApiCheck => Action::ApiCheck,
+        Cmd::DiskExtend { size_gb, no_backup } => Action::DiskExtend { size_gb, backup: !no_backup },
+        Cmd::Install { list: true, .. } => return print_tools(&Config::load(cli.config.as_deref())?),
+        Cmd::Install { kubectl: None, minikube: None, dir, .. } => {
+            install_dir = dir;
+            let cluster = Config::load(cli.config.as_deref())?.kubernetes_version;
+            Action::InstallTools(vec![(Tool::Kubectl, cluster), (Tool::Minikube, "latest".into())])
+        }
+        Cmd::Install { kubectl, minikube, dir, .. } => {
+            install_dir = dir;
+            let kubectl = kubectl.map(|v| (Tool::Kubectl, v));
+            Action::InstallTools(kubectl.into_iter().chain(minikube.map(|v| (Tool::Minikube, v))).collect())
+        }
+    };
+    let mut cfg = Config::load(cli.config.as_deref())?;
+    if let Some(dir) = install_dir {
+        cfg.install_dir = dir;
+        cfg.validate()?;
+    }
+    let planned = plan::settings_of(&action).is_some();
+    if planned {
+        let plan = plan::plan(&action, &cfg, &plan::Facts::read(&action, &cfg)?);
+        println!("{}:", action.title());
+        plan.steps.iter().enumerate().for_each(|(i, s)| println!("  {}. {s}", i + 1));
+        plan.warnings.iter().for_each(|w| println!("  ! {w}"));
+    }
+    // Scripts are only stopped by what loses data, a person can still say no to the rest.
+    let ask = planned && action != Action::ApiCheck && std::io::stdin().is_terminal();
+    let question = action.confirmation(&cfg).or_else(|| ask.then(|| "Continue?".into()));
+    if let Some(question) = question.filter(|_| !cli.yes) {
+        confirm(&question)?;
+    }
+    ops::execute(action, &cfg, &runner)
+}
+
+fn confirm(question: &str) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!("{question} Pass --yes to confirm.");
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        bail!("cancelled");
+    }
+    Ok(())
+}
+
+fn print_storage(cfg: &Config) -> Result<()> {
+    let live = storage::live(cfg);
+    let in_cluster = |name: &str| live.iter().flatten().any(|l| storage::name_of(l) == name);
+    for c in &cfg.storage_classes {
+        let selected = if c.enabled { "[x]" } else { "[ ]" };
+        let state = if in_cluster(&c.name) { "(in cluster)" } else { "" };
+        println!("{selected} {:<24} {state:<13} {}{}", c.name, c.provisioner, if c.default { ", default" } else { "" });
+    }
+    for l in live.iter().flatten().filter(|l| !cfg.storage_classes.iter().any(|c| c.name == storage::name_of(l))) {
+        println!("    {:<24} (in cluster)  {}, not in the settings", storage::name_of(l), l["provisioner"].as_str().unwrap_or_default());
+    }
+    if let Err(e) = live {
+        eprintln!("WARNING: cannot read the classes in the cluster: {e:#}");
+    }
+    Ok(())
+}
+
+fn print_tools(cfg: &Config) -> Result<()> {
+    for info in tools::read(cfg) {
+        println!("{}", info.tool.name());
+        for (path, version) in &info.copies {
+            println!("  {version:<12}{}", tools::short(path));
+        }
+        if info.copies.is_empty() {
+            println!("  not installed");
+        }
+        // One line per minor version.
+        let mut minor = "";
+        for version in info.available.as_ref().map_err(|e| anyhow!("cannot list versions: {e}"))? {
+            let this = version.rsplit_once('.').map_or(version.as_str(), |(m, _)| m);
+            print!("{}{version}", if this == minor { " " } else { "\n    " });
+            minor = this;
+        }
+        println!("\n");
+    }
+    println!("Folders searched for commands, the first match is used:");
+    let dirs = tools::search_dirs();
+    for (i, d) in dirs.iter().enumerate() {
+        println!("  {:>2}. {}  ({})", i + 1, tools::short(&d.path), d.note());
+    }
+    println!("New versions go to {}", cfg.install_dir);
+    for warning in tools::dir_warnings(&dirs, &cfg.install_dir) {
+        println!("WARNING: {warning}");
+    }
+    Ok(())
+}
+
+fn print_status(cfg: &Config) -> Result<()> {
+    let status = ops::status(cfg);
+    for (name, value) in status.rows {
+        println!("{name:<12}{value}");
+    }
+    for section in status.sections {
+        println!("\n{}", section.title);
+        let width = section.rows.iter().map(|r| r.name.len()).max().unwrap_or(0) + 2;
+        for r in section.rows {
+            println!("  {:<width$}{}", r.name, r.value);
+        }
+    }
+    for w in status.warnings {
+        println!("WARNING: {w}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cli_definition_is_consistent() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
+}

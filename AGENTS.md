@@ -1,0 +1,105 @@
+# Guide for coding agents
+
+`mkctl` is one Rust binary that manages a local minikube cluster. [README.md](README.md) says what it does for the user.
+This file says how the code is built and what must not break.
+
+## Safety
+
+The commands act on the developer's real cluster and computer.
+
+- Do not run these without being asked: `deploy`, `start`, `stop`, `destroy`, `node add`, `node remove`, `addons`,
+  `storage`, `metrics`, `dns`, `token`, `disk-extend`, `install`, and `image` with anything but `list`. The same goes for
+  `minikube` and `kubectl` commands that change something.
+- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `--help`.
+- To test cluster changes, use a separate profile through `--config FILE`, and delete it afterwards. Compare
+  `~/.minikube/profiles/minikube/config.json` before and after. Do not run `dns` for a test profile: it changes the host.
+- To test `install`, use `--dir` with a temporary folder.
+- `.env` and `sa-token.txt` hold secrets. Do not print or commit them.
+- `~/.config/mkctl/config.toml` belongs to the user. Tests must write elsewhere.
+
+## Commands
+
+```sh
+make check                            # clippy with warnings as errors, then tests; run before finishing
+cargo test NAME                       # one test
+make dev ARGS="node list"             # run a debug build
+make packages                         # deb and rpm
+make site                             # README.md and Docs as HTML
+```
+
+Tests need no cluster, network or display.
+
+## Structure
+
+The interfaces only choose an `Action`. `ops::execute` carries it out, the same way for all three.
+
+```text
+main.rs (CLI) ─────────────────────┐
+tui.rs (ratatui) ─┐                ├─> ops::execute(Action, &Config, &Runner) ─> minikube, kubectl, ...
+gui.rs (egui) ────┴─> session.rs ──┘                                          └─> mkctl root ... (as root)
+```
+
+| File | Contents |
+|---|---|
+| `src/ops.rs` | `Action`, its titles and confirmations, the shared `MENU`, `execute`, cluster status, profile file access |
+| `src/plan.rs` | What an action will do, shown before it runs, and the settings it uses; `Facts` read from the cluster for that |
+| `src/config.rs` | `Config`: loading, validation, saving |
+| `src/settings.rs` | `GROUPS`, the one description of all settings, drawn by both the TUI and the GUI; `Form`; addon descriptions |
+| `src/session.rs` | State shared by the TUI and the GUI: one background action, its log, periodic status |
+| `src/run.rs` | `Runner` streams the output of a command; `capture` returns it quietly |
+| `src/root.rs` | Steps that need root |
+| `src/storage.rs` | Storage classes: editable fields, templates, validation, applying |
+| `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
+| `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
+| `packaging/` | deb script, rpm spec, menu entry, style of the site |
+| `.cargo/config.toml` | Build settings: the image of the patched DNS |
+| `.github/workflows/` | CI, the DNS image, release on a `v*` tag, GitHub Pages. They only call `make` targets |
+| `build-ingress-dns/` | Source, tests and Dockerfile of the patched DNS image. `make dns-image-test` needs Docker |
+
+## How to add things
+
+- **Action:** a variant in `ops::Action`, its `title`, a `confirmation` if it loses data, its steps and
+  settings in `plan.rs` unless it only affects the cluster as a whole, a branch in `execute`, and a CLI command in
+  `main.rs`. Add it to `MENU` to show it in the TUI and the GUI, unless a page of its own offers it.
+- **Setting for `minikube start`:** only a line in `settings::GROUPS`. A key that is not a field of `Config` is stored in
+  `flags` and passed as `--key=value`. Check the name in `minikube start --help`.
+- **Other setting:** a field in `Config` with its default and validation, and a line in `GROUPS`.
+- **Root step:** a variant of `RootCmd`, called through `ops::root_helper`. Validate its arguments again in `root.rs`.
+
+## Rules
+
+- Never pass values through a shell. Arguments are separate items for `Runner::run` or `capture`.
+- Values that reach YAML, file names or root steps are validated first, see `config::is_dns_name`.
+- Give `kubectl` an explicit `--context` and `minikube` an explicit `-p`. The current context may be another cluster.
+- Never block the interface thread: slow work goes through `Session`, in a background thread.
+- Keep the three interfaces equal in what they can do.
+- Do not add a dependency for what the standard library or an existing one does.
+- Interface text and comments are in English. Comments explain why, not what.
+- The application is for everyone: no paths, names or domains of one developer in code, defaults or documents. Show paths
+  with `tools::short`.
+- What `plan.rs` says must match what `ops.rs` does. Share the decision (`ops::addon_changes`, `storage::steps`) or change both.
+- Update `Docs/guide.md`, and README.md for what it mentions, when behavior changes. README.md is the overview.
+- Pictures in `Docs/images` show a temporary cluster named `demo`. Never publish one with the data of a real cluster or host.
+
+## Things that are easy to get wrong
+
+- `minikube node add` takes the VM size from the profile file, saves the profile with the addon records cleared, and sets
+  2200 MB for the first added node. `nodes::add` writes the wanted size before and restores the rest after, also when
+  adding fails.
+- After that, the memory in the profile may not be that of the primary VM. Use `ops::primary_size`.
+- `minikube status -o json` prints `null` for the whole cluster if one node is broken, an object for one node and an array
+  for several. `ops::vm_status` handles all of these.
+- `minikube node delete` fails for a node that never joined Kubernetes. `nodes::remove` registers it first.
+- `provisioner`, `parameters`, `reclaimPolicy` and `volumeBindingMode` of a StorageClass cannot be changed in place.
+  `storage::apply` deletes and creates such a class again, and deletes only classes with its own label.
+- The `default-storageclass` addon makes `standard` the only default class on every `minikube start`.
+- Any change in `build-ingress-dns` or of the pod in `src/ingress_dns.rs` needs a new tag in `.cargo/config.toml`: published
+  tags are never overwritten, and a pod is replaced only when its image differs.
+- The DNS pod is not managed by a controller. If its node is deleted, its record stays for minutes and has to be
+  deleted by force before the pod is applied again. Its address changes.
+- The patched DNS pod and the `ingress-dns` addon use the same pod name, so only one can run. `ingress_dns::run` switches
+  between them and keeps the addon off for the patched one, or minikube would bring its own back on the next start.
+- `minikube start` with other settings changes an existing cluster in place, so `deploy` refuses an existing profile.
+- `PATH` of a program started from a menu can differ from the one in a terminal.
+- eframe and egui 0.38 differ from most examples online: `App::logic` and `App::ui`, and panels are shown inside a `Ui`.
+  Check the documentation of the version in `Cargo.toml`.

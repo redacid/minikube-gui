@@ -1,213 +1,178 @@
-# Minikube
+# mkctl
 
-### Requrements
-    Before run need install minikube and kubectl
+**A local Kubernetes cluster without memorizing `minikube` flags.** Create it, watch it and change it from a window, a
+text interface or the command line.
+
+[![CI](https://github.com/redacid/minikube-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/redacid/minikube-gui/actions/workflows/ci.yml)
+
+![The cluster page: state, load and all actions](Docs/images/cluster.png)
+
+`mkctl` manages a [minikube](https://minikube.sigs.k8s.io) cluster on Linux x86_64. It is one program with no services in
+the background, tested with the `kvm2` driver.
+
+## Highlights
+
+- **One button to a working cluster.** Deploy starts minikube, then sets up addons, storage classes, metrics and host DNS.
+- **You see it before it happens.** Actions that change parts of the cluster or your computer first list their steps, with
+  the settings they use next to them.
+- **Three interfaces, the same abilities.** A window, a text interface for SSH, commands for scripts.
+- **Nodes of any size.** Add workers with their own CPU and memory, watch their load, delete them.
+- **Images both ways.** Pull from registries, copy from the local Docker, clean out what no pod uses.
+- **Names that resolve.** `app.minikube` opens in the browser, also when the cluster has several nodes.
+- **AWS storage classes at home.** `gp3` and `efs-sc` on local disks let EKS manifests run unchanged.
+- **Any version of the tools.** Install a chosen `kubectl` or `minikube` with its checksum verified.
+
+## Install
+
+Download a package from [Releases](https://github.com/redacid/minikube-gui/releases), then:
 
 ```sh
-make install-kubectl
-make install-minikube
+sudo apt install ./mkctl_*_amd64.deb      # Debian 12+, Ubuntu 22.04+, Mint 21+
+sudo dnf install ./mkctl-*.x86_64.rpm     # Fedora
 ```
-### Start/Stop Minikube cluster
 
-#### First start(deploy cluster)
+For other systems there is a `tar.gz` with the binary alone. `SHA256SUMS` has the checksums. If there is no release yet,
+[build a package](#build-a-package).
+
+<details>
+<summary>Programs mkctl uses</summary>
+
+| Program | Needed for |
+|---|---|
+| `minikube`, `kubectl` | everything; `mkctl install` downloads both |
+| `curl` | downloading them |
+| libvirt and KVM | the default `kvm2` driver |
+| NetworkManager, `dnsmasq-base` | host DNS |
+| `growpart` (`cloud-guest-utils`), `e2fsprogs` | growing the VM disk |
+| Docker | copying local images into the cluster; optional |
+
+</details>
+
+## Quick start
+
 ```sh
-make minikube-deploy
+mkctl install        # kubectl and minikube, if you do not have them
+mkctl gui            # or: mkctl tui
 ```
-#### Start stopped cluster 
+
+1. Choose CPU, memory, Kubernetes version and the rest on the **Settings** page, then press **Save**.
+2. Press **Deploy new cluster** on the **Cluster** page.
+
+The same from a terminal, with the saved settings:
+
 ```sh
-make minikube-start
+mkctl deploy
+mkctl status
 ```
-#### Stop cluster
+
+If a step fails, fix the cause and run the remaining steps one by one: each is also an action of its own.
+
+## A closer look
+
+### Every step is announced
+
+Choose an action and `mkctl` reads the cluster and lists what it is about to do. Change a setting and the list follows.
+Nothing runs until you confirm.
+
+![Set up DNS: the steps, the warnings and the domains](Docs/images/dns.png)
+
+### Nodes and their load
+
+![Two nodes with CPU, memory, disk and pods](Docs/images/nodes.png)
+
+### Storage classes you can edit
+
+![The gp3 class with its fields open](Docs/images/storage.png)
+
+### The same in a terminal
+
+![The text interface](Docs/images/tui.png)
+
+<details>
+<summary>More pages: images, addons, tools, settings</summary>
+
+![Images on the host and in the cluster](Docs/images/images.png)
+
+![Addons to tick before applying](Docs/images/addons.png)
+
+![Installed versions of kubectl and minikube](Docs/images/tools.png)
+
+![Cluster settings in tabs](Docs/images/settings.png)
+
+</details>
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `mkctl status` | State of the cluster, and where it differs from the settings |
+| `mkctl deploy`, `start`, `stop`, `destroy` | Create, start, stop or delete the cluster |
+| `mkctl node list`, `node add`, `node remove NAME` | Nodes and their resources |
+| `mkctl image list`, `pull`, `load`, `load-archive`, `remove`, `prune` | Images in the cluster |
+| `mkctl addons` | Enable the selected addons, disable the rest (`--list` only shows them) |
+| `mkctl storage`, `metrics` | Apply the storage classes (`--list` only shows them); install metrics-server |
+| `mkctl dns setup`, `dns restore` | Point host DNS at the cluster, or undo it |
+| `mkctl token`, `api-check` | Create an admin token; test the API with it |
+| `mkctl disk-extend` | Grow the VM disk |
+| `mkctl install` | Install `kubectl` and `minikube` |
+| `mkctl shell`, `config` | Shell in the VM; print the settings in effect |
+
+`mkctl COMMAND --help` lists the options. `-y` skips the confirmation.
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| Deploy says the profile already exists | `mkctl start`, or `mkctl destroy` to begin again |
+| A warning that DNS points to an address that is not a node | The cluster was recreated: `mkctl dns setup` |
+| The host resolves no names after DNS setup | `mkctl dns restore` |
+| Adding a node ends with "didn't return IP" | Delete that node and add it again |
+| No CPU and memory figures | `mkctl metrics`, then wait a minute |
+| A new `kubectl` version is not used | `mkctl install --list` shows which copy comes first |
+
+## Documentation
+
+- [Guide](Docs/guide.md): settings, nodes, images, addons, host DNS, storage classes, VM disk, monitoring
+- [Building a custom minikube ISO](Docs/minikube-iso.md)
+- [Extending a KVM disk by hand](Docs/kvm-disk-extend.md)
+
+## Development
+
+### Build a package
+
+To build a package yourself you need Rust and `make`:
+
 ```sh
-make minikube-stop
+make deb && sudo apt install ./target/dist/mkctl_*_amd64.deb     # Debian, Ubuntu, Mint
+make rpm && sudo dnf install ./target/dist/mkctl-*.x86_64.rpm    # Fedora
 ```
-#### Destroy cluster
+
+`make deb` needs `dpkg-dev`. `make rpm` needs `rpmbuild`: package `rpm` on Debian and Ubuntu, `rpm-build` on Fedora.
+A package works on systems with the same or a newer glibc than the one it was built on. Releases are built on Ubuntu 22.04.
+
+### Work on the code
+
 ```sh
-make minikube-destroy
+make dev                      # debug build, opens the window
+make dev ARGS="gui --nodes"   # any other mkctl arguments
+make run                      # the same with an optimized build
+make check                    # linter and tests
+make packages                 # deb and rpm in target/dist
+make site                     # this documentation as a site in target/site
 ```
 
-### Patched version of ingress-dns
-    Original version always return ip of ingress-dns pod, this is no problem if used one minikube-node.  
-    Patched version return ip of ingress-controller and normal worked with multiple minikube-nodes.  
-    Image location https://hub.docker.com/repository/docker/gitlabprozorro/minikube-ingress-dns/tags  
-    Sources in build-ingress-dns directory.  
+The patched ingress DNS is built from [build-ingress-dns](build-ingress-dns) and published to GitHub Packages. Its image
+is a build setting, `MKCTL_DNS_IMAGE` in [.cargo/config.toml](.cargo/config.toml). Change it there, or for one build:
+`MKCTL_DNS_IMAGE=example.org/ingress-dns:1.0 make build`.
 
-* for StatefulSet and ReplicaSet use "csi-hostpath-sc" storage class
+GitHub Actions test and package every push to `main` and every pull request, and publish this documentation to GitHub
+Pages. To release a version, run `make release NEW=0.2.0` and push the commit and the tag it makes: the packages appear in
+Releases once the tests pass.
 
-### TODO
-    Support processing DNS requests for test domains with systemd-resolved
-    https://minikube.sigs.k8s.io/docs/handbook/addons/ingress-dns/#Linux
+[AGENTS.md](AGENTS.md) describes the code and its rules, for people and coding agents alike. The Makefile that `mkctl`
+replaced is in the `legacy-makefile` branch.
 
+To do: resolve the test domains through
+[systemd-resolved](https://minikube.sigs.k8s.io/docs/handbook/addons/ingress-dns/#Linux) instead of replacing it.
 
-
-```shell
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-helm repo update
-helm install prometheus \
-  --create-namespace \
-  --namespace monitoring \
-  prometheus-community/kube-prometheus-stack
-```
-
-```shell
-kubectl delete -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-```
-
-
-https://minikube.sigs.k8s.io/docs/contrib/building/iso/
-
-```text
-/home/redacid/ProjectsOriginal/minikube/deploy/iso/minikube-iso/board/minikube/x86_64/grub.cfg
-
-set default="0"
-set timeout="0"
-
-menuentry "Buildroot" {
-  linux /boot/bzimage console=tty0 rw net.ifnames=0 biosdevname=0 # kernel
-  initrd /boot/initrd # rootfs
-}
-```
-
-```text
-/home/redacid/ProjectsOriginal/minikube/deploy/iso/minikube-iso/board/minikube/x86_64/isolinux.cfg
-
-default 1
-label 1
-      kernel /boot/bzImage
-      initrd /boot/initrd
-      append root=/dev/sr0 loglevel=3 console=ttyS0 noembed nomodeset norestore waitusb=10 random.trust_cpu=on hw_rng_model=virtio systemd.legacy_systemd_cgroup_controller=yes net.ifnames=0 biosdevname=0
-
-
-```
-
-```shell
-GIT_TERMINAL_PROMPT=1 make buildroot
-```
-```shell
-make iso-menuconfig-x86_64
-```
-```shell
-make minikube-iso-x86_64
-```
-
-```shell
-make linux-menuconfig-x86_64
-```
-
-```text
-# for longhorn
-nfs-common 
-open-iscsi
-
-# nftables та залежності
-nftables
-libnftnl
-libmnl
-jansson
-
-# iptables (для сумісності)
-iptables
-iptables-nft          # nft backend для iptables команд
-
-# Мережеві утиліти
-iproute2
-bridge-utils
-conntrack-tools
-ethtool
-ipset
-
-# Для KubeVirt networking
-passt                 # userspace networking (альтернатива masquerade)
-socat
-```
-
-```text
-# Netfilter core
-CONFIG_NETFILTER=y
-CONFIG_NETFILTER_ADVANCED=y
-CONFIG_NF_CONNTRACK=m
-CONFIG_NF_NAT=m
-
-# nftables
-CONFIG_NF_TABLES=m
-CONFIG_NF_TABLES_INET=y
-CONFIG_NF_TABLES_NETDEV=y
-CONFIG_NFT_NUMGEN=m
-CONFIG_NFT_CT=m
-CONFIG_NFT_COUNTER=m
-CONFIG_NFT_LOG=m
-CONFIG_NFT_LIMIT=m
-CONFIG_NFT_MASQ=m
-CONFIG_NFT_REDIR=m
-CONFIG_NFT_NAT=m
-CONFIG_NFT_REJECT=m
-CONFIG_NFT_COMPAT=m
-CONFIG_NFT_HASH=m
-CONFIG_NFT_FIB_INET=m
-
-# nftables для IPv4
-CONFIG_NF_TABLES_IPV4=y
-CONFIG_NFT_CHAIN_ROUTE_IPV4=m
-CONFIG_NFT_REJECT_IPV4=m
-CONFIG_NFT_DUP_IPV4=m
-CONFIG_NFT_FIB_IPV4=m
-CONFIG_NF_NAT_IPV4=m
-CONFIG_NF_NAT_MASQUERADE_IPV4=m
-
-# nftables для IPv6
-CONFIG_NF_TABLES_IPV6=y
-CONFIG_NFT_CHAIN_ROUTE_IPV6=m
-CONFIG_NFT_REJECT_IPV6=m
-CONFIG_NFT_DUP_IPV6=m
-CONFIG_NFT_FIB_IPV6=m
-CONFIG_NF_NAT_IPV6=m
-CONFIG_NF_NAT_MASQUERADE_IPV6=m
-
-# iptables (legacy compatibility)
-CONFIG_IP_NF_IPTABLES=m
-CONFIG_IP_NF_FILTER=m
-CONFIG_IP_NF_NAT=m
-CONFIG_IP_NF_TARGET_MASQUERADE=m
-CONFIG_IP_NF_MANGLE=m
-
-# Bridge netfilter
-CONFIG_BRIDGE_NETFILTER=m
-CONFIG_BRIDGE_NF_EBTABLES=m
-
-# Connection tracking
-CONFIG_NF_CONNTRACK_MARK=y
-CONFIG_NF_CONNTRACK_ZONES=y
-CONFIG_NF_CONNTRACK_EVENTS=y
-
-# TUN/TAP для KubeVirt
-CONFIG_TUN=m
-CONFIG_MACVLAN=m
-CONFIG_MACVTAP=m
-CONFIG_VETH=m
-
-# KVM/Virtualization (якщо ще немає)
-CONFIG_KVM=m
-CONFIG_KVM_INTEL=m
-CONFIG_KVM_AMD=m
-CONFIG_VHOST_NET=m
-```
-
-```text
-# Target packages -> Networking applications
-BR2_PACKAGE_NFTABLES=y
-BR2_PACKAGE_IPTABLES=y
-BR2_PACKAGE_IPROUTE2=y
-BR2_PACKAGE_BRIDGE_UTILS=y
-BR2_PACKAGE_CONNTRACK_TOOLS=y
-BR2_PACKAGE_ETHTOOL=y
-BR2_PACKAGE_IPSET=y
-BR2_PACKAGE_SOCAT=y
-
-# Target packages -> Libraries -> Networking
-BR2_PACKAGE_LIBNFTNL=y
-BR2_PACKAGE_LIBMNL=y
-BR2_PACKAGE_JANSSON=y
-
-# Для passt (може знадобитись додати як external package)
-# BR2_PACKAGE_PASST=y
-```
+MIT license, see [LICENSE](LICENSE).
