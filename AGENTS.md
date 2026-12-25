@@ -103,6 +103,9 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - `minikube node delete` fails for a node that never joined Kubernetes. `nodes::remove` registers it first.
 - `provisioner`, `parameters`, `reclaimPolicy` and `volumeBindingMode` of a StorageClass cannot be changed in place.
   `storage::apply` deletes and creates such a class again, and deletes only classes with its own label.
+- The root of a minikube VM is in memory; `/data` is on the disk. `storage::move_to_disk` moves the volumes of two addons there.
+  minikube applies its addon manifests again on every start: fields they contain are reset, fields added next to them stay. So
+  patch an addon only by adding, such as an init container or `args` where the manifest has none.
 - The `default-storageclass` addon makes `standard` the only default class on every `minikube start`.
 - Any change in `build-ingress-dns` or of the pod in `src/ingress_dns.rs` needs a new tag in `.cargo/config.toml`: published
   tags are never overwritten, and a pod is replaced only when its image differs.

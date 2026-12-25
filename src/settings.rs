@@ -184,7 +184,7 @@ pub fn addon_hint(name: &str) -> Option<&'static str> {
         "amd-gpu-device-plugin" => "Lets pods request AMD GPUs",
         "auto-pause" => "Pauses Kubernetes when it is idle, to save host CPU",
         "cloud-spanner" => "Local emulator of the Google Cloud Spanner database",
-        "csi-hostpath-driver" => "CSI volumes stored on the node disk, with snapshot support. Needs volumesnapshots",
+        "csi-hostpath-driver" => "CSI volumes on the disk of the node, with snapshot support. Needs volumesnapshots",
         "dashboard" => "Official Kubernetes web dashboard",
         "default-storageclass" => "Creates the default StorageClass, so that volume claims work without naming one",
         "efk" => "Log collection and search: Elasticsearch, Fluentd and Kibana. Needs a lot of memory",
