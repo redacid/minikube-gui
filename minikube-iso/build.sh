@@ -26,7 +26,7 @@ require() {
 }
 
 in_builder() {
-    docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env IN_DOCKER=1 --env BR2_DL_DIR=/var/cache/buildroot/dl \
+    docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env PWD=/mnt --env IN_DOCKER=1 --env BR2_DL_DIR=/var/cache/buildroot/dl \
         --volume "$src:/mnt" --workdir /mnt --volume "$out/cache:/var/cache/buildroot" "minikube-iso-builder:$tag" "$@"
 }
 
