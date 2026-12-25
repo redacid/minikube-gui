@@ -1,0 +1,3 @@
+# Network cards keep the names eth0, eth1.
+net.ifnames=0
+biosdevname=0

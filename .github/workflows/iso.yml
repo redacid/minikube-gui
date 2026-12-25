@@ -1,0 +1,65 @@
+name: VM image
+
+# Builds the images of minikube-iso/versions. A branch named iso-... is for trying changes.
+on:
+  push:
+    branches: ["iso-*"]
+    paths: ["minikube-iso/**", .github/workflows/iso.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tags: ${{ steps.read.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: echo "tags=$(awk '/^v/ { print $1 }' minikube-iso/versions | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJson(needs.versions.outputs.tags) }}
+    steps:
+      - uses: actions/checkout@v7
+      # The build needs more than is free by default.
+      - name: Free disk space
+        run: |
+          nproc; free -g; df -h / /mnt
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/iso/cache
+          key: iso-${{ matrix.tag }}-${{ github.run_id }}
+          restore-keys: iso-${{ matrix.tag }}-
+      - run: make iso ISO=${{ matrix.tag }}
+      - name: Time and disk used
+        if: always()
+        run: df -h /; du -sh target/iso/cache/* target/iso/v*/out/buildroot/output-x86_64 || true
+      # Also after a failure, so that the next try is faster.
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: target/iso/cache
+          key: iso-${{ matrix.tag }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iso-${{ matrix.tag }}
+          path: target/iso/minikube-*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

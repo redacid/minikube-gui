@@ -1,0 +1,7 @@
+# minikube has these already; listed so that a new version cannot lose them.
+CONFIG_KVM=m
+CONFIG_KVM_INTEL=m
+CONFIG_KVM_AMD=m
+CONFIG_TUN=y
+CONFIG_VHOST_NET=m
+CONFIG_VHOST_VSOCK=m

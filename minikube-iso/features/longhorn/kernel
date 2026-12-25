@@ -1,0 +1,5 @@
+# minikube has these already; listed so that a new version cannot lose them.
+CONFIG_ISCSI_TCP=y
+CONFIG_DM_CRYPT=y
+CONFIG_NFS_V4_1=y
+CONFIG_NFS_V4_2=y

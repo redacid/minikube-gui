@@ -1,0 +1,2 @@
+# minikube tag and revision of our image. Raise the revision with every change in features.
+v1.38.1 1

@@ -21,7 +21,7 @@ NEXT    = $(or $(NEW),$(shell echo $(VERSION) | awk -F. -v part=$(BUMP) '\
 	part == "major" { print $$1 + 1 ".0.0" } part == "minor" { print $$1 "." $$2 + 1 ".0" } part == "patch" { print $$1 "." $$2 "." $$3 + 1 }'))
 REMOTE ?= origin
 
-.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site site-serve dns-image dns-image-test dns-image-check changelog bump tag push-tag release release-check release-notes
+.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site site-serve iso dns-image dns-image-test dns-image-check changelog bump tag push-tag release release-check release-notes
 .DEFAULT_GOAL := help
 
 ## Build for development and start (ARGS="gui --nodes", ARGS=tui)
@@ -97,6 +97,11 @@ site: $(SITE_VENV)/ready
 ## Show the documentation site at http://127.0.0.1:8000 and update it while you write
 site-serve: $(SITE_VENV)/ready
 	NO_MKDOCS_2_WARNING=1 $(SITE_VENV)/bin/mkdocs serve
+
+## Build a VM image with our features, a version from minikube-iso/versions (ISO=v1.38.1; needs Docker, 30 GB, hours)
+iso:
+	@test -n "$(ISO)" || { echo "Usage: make iso ISO=v1.38.1"; exit 1; }
+	minikube-iso/build.sh $(ISO)
 
 ## Test the server of the patched ingress DNS (needs Docker)
 dns-image-test:
