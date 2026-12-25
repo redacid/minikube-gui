@@ -17,6 +17,8 @@ pub struct Facts {
     classes: Vec<Value>,
     dns_image: String,
     dns_ip: String,
+    in_vm: bool,
+    in_memory: Vec<&'static str>,
     disk: u64,
 }
 
@@ -48,6 +50,8 @@ impl Facts {
         match action {
             Action::Addons => {
                 facts.addons = ops::addon_list(cfg)?;
+                facts.in_vm = storage::in_vm(cfg);
+                facts.in_memory = storage::not_on_disk(cfg)?;
                 facts.dns_image = ingress_dns::pod(cfg, "{.spec.containers[0].image}")?;
             }
             Action::StorageClasses => facts.classes = storage::live(cfg)?,
@@ -78,6 +82,17 @@ pub fn plan(action: &Action, cfg: &Config, facts: &Facts) -> Plan {
             }
             if !kept.is_empty() {
                 step(format!("Apply again, already enabled: {}", kept.join(", ")));
+            }
+            let to_disk = storage::to_disk(cfg, facts.in_vm);
+            if !to_disk.is_empty() {
+                step(format!("Keep volumes on the disk of the VM, in /data, so that they survive a stop: {}", to_disk.join(", ")));
+            }
+            for addon in to_disk.iter().filter(|a| facts.in_memory.contains(a)) {
+                warn(match *addon {
+                    "csi-hostpath-driver" => "Existing csi-hostpath-driver volumes are copied to the disk. Stop the pods that \
+                                              use them first: what they write during and after the copy is lost".into(),
+                    _ => format!("Existing {addon} volumes stay in memory and are lost when the cluster stops"),
+                });
             }
             let kind = &cfg.ingress_dns;
             if ingress_dns::replaced(cfg, &facts.dns_image) {
@@ -204,6 +219,25 @@ mod tests {
             assert!(steps.contains(text), "missing {text} in {steps}");
         }
         assert!(plan.warnings.iter().any(|w| w.contains("no addon \"typo\"")));
+    }
+
+    #[test]
+    fn addon_plan_moves_volumes_to_the_disk_of_a_vm() {
+        let mut cfg = Config::default();
+        let mut facts = Facts { in_vm: true, in_memory: vec!["csi-hostpath-driver"], ..Facts::default() };
+        let of = |cfg: &Config, facts: &Facts| {
+            let plan = plan(&Action::Addons, cfg, facts);
+            let has = |list: &[String], text| list.iter().any(|s| s.contains(text));
+            (has(&plan.steps, "in /data"), has(&plan.warnings, "are copied to the disk"))
+        };
+        assert_eq!(of(&cfg, &facts), (true, true));
+        facts.in_memory.clear();
+        assert_eq!(of(&cfg, &facts), (true, false));
+        facts.in_vm = false;
+        assert_eq!(of(&cfg, &facts), (false, false));
+        facts.in_vm = true;
+        cfg.addons.retain(|a| a != "csi-hostpath-driver");
+        assert_eq!(of(&cfg, &facts), (false, false));
     }
 
     #[test]

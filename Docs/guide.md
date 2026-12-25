@@ -112,6 +112,14 @@ policy, the class is created again. Existing volumes stay and keep their old par
 To make a class of your own the default, also untick the `default-storageclass` addon and apply the addons first:
 it makes the class of minikube the default again on every start.
 
+### Which volumes survive a restart
+
+Volumes of all these classes are kept after `mkctl stop` and `mkctl start`. The system of a VM runs in memory and only some of
+its folders are on the disk, so **Apply addons** moves the volumes of `csi-hostpath-driver` and `storage-provisioner-rancher`
+to `/data`, which is one of them. If the cluster was made by an older `mkctl`, or an addon was enabled with `minikube`, run
+**Apply addons** once. Stop the pods with CSI volumes first: existing volumes are copied, and what is written meanwhile is
+lost. Existing local path volumes stay in memory: copy what you need from them before the cluster stops.
+
 `mkctl storage --list` shows the classes in the settings and in the cluster. `mkctl storage --templates` prints templates
 to paste into the settings file.
 

@@ -317,6 +317,115 @@ pub fn apply(cfg: &Config, r: &Runner) -> Result<()> {
     Ok(())
 }
 
+/// Addons that keep volumes in a folder of the VM that is in its memory and lost when it stops.
+const IN_MEMORY: [&str; 2] = ["csi-hostpath-driver", "storage-provisioner-rancher"];
+const CSI: [&str; 4] = ["-n", "kube-system", "daemonset", "csi-hostpathplugin"];
+const LOCAL_PATH: [&str; 4] = ["-n", "local-path-storage", "deployment", "local-path-provisioner"];
+/// Name of what we add to the pods of these addons.
+const PATCH: &str = "mkctl-data";
+
+/// Runs on the node before the CSI driver does, so the driver never sees the folder in memory. Volumes already
+/// there are copied. The old folder is moved aside, not deleted: running pods still use it.
+const LINK_CSI_DATA: &str = r#"set -e
+dir=/host/csi-hostpath-data disk=/data/csi-hostpath-data
+if [ -L $dir ]; then exit 0; fi
+if [ ! -e $disk ]; then
+  rm -rf $disk.new
+  if [ -d $dir ]; then cp -a $dir $disk.new; else mkdir $disk.new; fi
+  mv $disk.new $disk
+fi
+if [ -d $dir ]; then mv $dir $(mktemp -d $dir.XXXXXX)/; fi
+ln -s $disk $dir
+"#;
+
+/// Whether the cluster runs in VMs of minikube. There only some folders, such as `/data`, are on the disk;
+/// with the other drivers every folder is.
+pub fn in_vm(cfg: &Config) -> bool {
+    let driver = ops::profile_config(&cfg.profile).and_then(|p| p["Driver"].as_str().map(String::from));
+    driver.is_some_and(|d| !["docker", "podman", "none", "native", "ssh", "generic"].contains(&d.as_str()))
+}
+
+/// Selected addons whose volumes have to be moved to the disk of the VM.
+pub fn to_disk(cfg: &Config, in_vm: bool) -> Vec<&'static str> {
+    IN_MEMORY.into_iter().filter(|a| in_vm && cfg.addons.iter().any(|b| a == b)).collect()
+}
+
+/// The ones that are in the cluster and still keep volumes in memory.
+pub fn not_on_disk(cfg: &Config) -> Result<Vec<&'static str>> {
+    let mut found = vec![];
+    for addon in IN_MEMORY {
+        let object = if addon == IN_MEMORY[0] { CSI } else { LOCAL_PATH };
+        let get = ["--context", &cfg.profile, "get", "--ignore-not-found", "-o", "json"];
+        let live = capture("kubectl", &[&get[..], &object].concat())?;
+        if !live.is_empty() && !live.contains(PATCH) {
+            found.push(addon);
+        }
+    }
+    Ok(found)
+}
+
+/// Makes volumes of the addons survive a stop of the VM. minikube applies its manifests again on every start,
+/// which resets what they contain but keeps what was added, so the patches only add.
+pub fn move_to_disk(cfg: &Config, r: &Runner) -> Result<()> {
+    for addon in to_disk(cfg, in_vm(cfg)) {
+        r.log(format!("Keeping the volumes of {addon} on the disk of the VM"));
+        let (object, patch) = if addon == IN_MEMORY[0] {
+            // The image of the driver has a shell and is on the node anyway.
+            let image = "jsonpath={.spec.template.spec.containers[?(@.name==\"hostpath\")].image}";
+            let get = ["--context", &cfg.profile, "get", "-o", image];
+            let image = capture("kubectl", &[&get[..], &CSI].concat())?;
+            ensure!(!image.is_empty(), "the {addon} addon has no container named hostpath");
+            (CSI, csi_patch(&image))
+        } else {
+            ops::apply(cfg, r, &local_path_config().to_string())?;
+            (LOCAL_PATH, local_path_patch())
+        };
+        let [n, namespace, kind, name] = object;
+        ops::kubectl(cfg, r, &[n, namespace, "patch", kind, name, "-p", &patch.to_string()], None)?;
+        // Until then new volumes would still go to memory.
+        let target = format!("{kind}/{name}");
+        ops::kubectl(cfg, r, &[n, namespace, "rollout", "status", &target, "--timeout=10m"], None)?;
+    }
+    Ok(())
+}
+
+fn csi_patch(image: &str) -> Value {
+    let folder = |name: &str, path: &str| json!({"name": name, "hostPath": {"path": path, "type": "Directory"}});
+    json!({"spec": {"template": {"spec": {
+        "initContainers": [{
+            "name": PATCH,
+            "image": image,
+            "command": ["sh", "-c", LINK_CSI_DATA],
+            "volumeMounts": [{"name": PATCH, "mountPath": "/data"}, {"name": "mkctl-var-lib", "mountPath": "/host"}],
+        }],
+        "volumes": [folder(PATCH, "/data"), folder("mkctl-var-lib", "/var/lib")],
+    }}}})
+}
+
+fn local_path_config() -> Value {
+    let paths = json!({"nodePathMap": [
+        {"node": "DEFAULT_PATH_FOR_NON_LISTED_NODES", "paths": ["/data/local-path-provisioner"]}
+    ]});
+    json!({
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {"name": PATCH, "namespace": LOCAL_PATH[1], "labels": {MANAGED_BY: "mkctl"}},
+        "data": {"config.json": paths.to_string()},
+    })
+}
+
+/// The addon sets `command` only, so `args` follow it, and of two `--config` the last one counts.
+fn local_path_patch() -> Value {
+    json!({"spec": {"template": {"spec": {
+        "containers": [{
+            "name": "local-path-provisioner",
+            "args": ["--config", "/etc/mkctl/config.json"],
+            "volumeMounts": [{"name": PATCH, "mountPath": "/etc/mkctl"}],
+        }],
+        "volumes": [{"name": PATCH, "configMap": {"name": PATCH}}],
+    }}}})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +496,31 @@ mod tests {
         for (step, text) in steps.iter().zip(["Create efs-sc", "Apply again", "Delete old", "Make standard no longer"]) {
             assert!(step.starts_with(text), "{step}");
         }
+    }
+
+    #[test]
+    fn linking_keeps_volumes_and_can_be_repeated() {
+        let root = std::env::temp_dir().join(format!("mkctl-link-{}", std::process::id()));
+        let (host, data) = (root.join("host"), root.join("data"));
+        let (dir, disk) = (host.join("csi-hostpath-data"), data.join("csi-hostpath-data"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(dir.join("state.json"), "old").unwrap();
+        let script = LINK_CSI_DATA
+            .replace("/host/", &format!("{}/", host.display()))
+            .replace("/data/", &format!("{}/", data.display()));
+        let link = || capture("sh", &["-c", &script]).unwrap();
+        let state = || std::fs::read_to_string(dir.join("state.json")).unwrap();
+        link();
+        link();
+        assert!(dir.is_symlink() && state() == "old");
+        std::fs::write(disk.join("state.json"), "new").unwrap();
+        // After a restart of the VM the link is gone and kubelet has made an empty folder.
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        link();
+        assert!(dir.is_symlink() && state() == "new");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -238,6 +238,7 @@ fn addons(cfg: &Config, r: &Runner) -> Result<()> {
     unwanted.into_iter().try_for_each(|addon| set("disable", addon))?;
     set("enable", "ingress")?;
     wanted.into_iter().try_for_each(|addon| set("enable", addon))?;
+    storage::move_to_disk(cfg, r)?;
     ingress_dns::run(cfg, r)
 }
 
