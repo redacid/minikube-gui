@@ -58,6 +58,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `CHANGELOG.md`, `packaging/changelog.sh` | Release notes, written from commit subjects by `make release` |
 | `.cargo/config.toml` | Build settings: the image of the patched DNS |
 | `.github/workflows/` | CI, the DNS image, release on a `v*` tag, GitHub Pages. They only call `make` targets |
+| `minikube-iso/` | Patched VM images: `versions` to build, `features` added to each, `build.sh`, `test.sh`. A build takes hours |
 | `build-ingress-dns/` | Source, tests and Dockerfile of the patched DNS image. `make dns-image-test` needs Docker |
 
 ## How to add things
@@ -101,6 +102,8 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - The `default-storageclass` addon makes `standard` the only default class on every `minikube start`.
 - Any change in `build-ingress-dns` or of the pod in `src/ingress_dns.rs` needs a new tag in `.cargo/config.toml`: published
   tags are never overwritten, and a pod is replaced only when its image differs.
+- Any change in `minikube-iso/features` needs a higher revision in `minikube-iso/versions`: published images are never overwritten.
+  Kconfig drops unknown options silently, so `build.sh` checks that every line arrived in the final configuration.
 - The DNS pod is not managed by a controller. If its node is deleted, its record stays for minutes and has to be
   deleted by force before the pod is applied again. Its address changes.
 - The patched DNS pod and the `ingress-dns` addon use the same pod name, so only one can run. `ingress_dns::run` switches

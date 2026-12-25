@@ -1,0 +1,5 @@
+modprobe kvm
+modprobe vhost_net
+modprobe vhost_vsock
+test -c /dev/net/tun
+test -c /dev/vhost-net

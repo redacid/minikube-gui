@@ -1,0 +1,8 @@
+nft add table inet check
+nft 'add chain inet check nat { type nat hook postrouting priority 100 ; }'
+nft add rule inet check nat masquerade
+nft delete table inet check
+modprobe nft_compat
+iptables-nft -t nat -L -n
+ipset create check hash:ip
+ipset destroy check

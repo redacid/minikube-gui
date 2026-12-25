@@ -73,5 +73,11 @@ done
 
 mv "$src/out/minikube-amd64.iso" "$out/$name"
 cp "$src"/$buildroot/build/linux-[0-9]*/.config "$out/$name.kernel-config"
+
+# The image has GPL programs, so whoever gets it must be able to get their sources and how they were built.
+# The compiler of Go is not in the image, and minikube does not keep the checksum of its license up to date.
+in_builder make -C $buildroot GOWORK=off "GO_VERSION=$go" HOST_GO_BIN_LICENSE_FILES= legal-info
+git -C "$src/out/buildroot" archive --output "$src/$buildroot/legal-info/buildroot.tar.gz" HEAD
+tar -cf "$out/$name.sources.tar" -C "$src/$buildroot" --exclude legal-info/host-sources legal-info -C "$src" deploy/iso
 (cd "$out" && sha256sum "$name" | cut -d ' ' -f 1 > "$name.sha256")
 echo "Built $out/$name"

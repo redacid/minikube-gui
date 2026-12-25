@@ -1,65 +1,112 @@
 name: VM image
 
-# Builds the images of minikube-iso/versions. A branch named iso-... is for trying changes.
+# Builds the images of minikube-iso/versions that are not published yet, and publishes them from main.
+# A branch named iso-... only builds and tests.
 on:
   push:
-    branches: ["iso-*"]
+    branches: [main, "iso-*"]
     paths: ["minikube-iso/**", .github/workflows/iso.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Never cancelled on main: a build takes hours.
 concurrency:
   group: iso-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   versions:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      tags: ${{ steps.read.outputs.tags }}
+      images: ${{ steps.missing.outputs.images }}
     steps:
       - uses: actions/checkout@v7
-      - id: read
-        run: echo "tags=$(awk '/^v/ { print $1 }' minikube-iso/versions | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+      - id: missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          images=$(awk '/^v/ { print $1, "iso-" $1 "-" $2 }' minikube-iso/versions | while read -r tag release; do
+            grep -qxF "$release" <<< "$published" || jq -nc --arg tag "$tag" --arg release "$release" '{$tag, $release}'
+          done | jq -sc .)
+          echo "To build: $images"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
   build:
     needs: versions
+    if: needs.versions.outputs.images != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
-        tag: ${{ fromJson(needs.versions.outputs.tags) }}
+        image: ${{ fromJson(needs.versions.outputs.images) }}
     steps:
       - uses: actions/checkout@v7
-      # The build needs more than is free by default.
-      - name: Free disk space
-        run: |
-          nproc; free -g; df -h / /mnt
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
       - uses: actions/cache/restore@v6
         with:
           path: target/iso/cache
-          key: iso-${{ matrix.tag }}-${{ github.run_id }}
-          restore-keys: iso-${{ matrix.tag }}-
-      - run: make iso ISO=${{ matrix.tag }}
-      - name: Time and disk used
-        if: always()
-        run: df -h /; du -sh target/iso/cache/* target/iso/v*/out/buildroot/output-x86_64 || true
+          key: iso-${{ matrix.image.tag }}-none
+          restore-keys: iso-${{ matrix.image.tag }}-
+      - run: make iso ISO=${{ matrix.image.tag }}
       # Also after a failure, so that the next try is faster.
       - uses: actions/cache/save@v6
         if: always()
         with:
           path: target/iso/cache
-          key: iso-${{ matrix.tag }}-${{ github.run_id }}
+          key: iso-${{ matrix.image.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # Before the test, so that a failed image can be looked at.
       - uses: actions/upload-artifact@v7
         with:
-          name: iso-${{ matrix.tag }}
-          path: target/iso/minikube-*
+          name: ${{ matrix.image.release }}
+          path: target/iso/minikube-*.iso*
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+          overwrite: true
+
+  test:
+    needs: [versions, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJson(needs.versions.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.image.release }}
+          path: target/iso
+      - name: Install QEMU and allow KVM
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf
+          sudo chmod 666 /dev/kvm
+      - run: make iso-test ISO=${{ matrix.image.tag }}
+
+  publish:
+    needs: [versions, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJson(needs.versions.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.image.release }}
+          path: dist
+      - run: make -s iso-notes ISO=${{ matrix.image.tag }} > notes.md
+      # A release of its own; the latest one stays that of mkctl.
+      - run: gh release create "${{ matrix.image.release }}" dist/* --target "$GITHUB_SHA" --latest=false --notes-file notes.md --title "VM image for minikube ${{ matrix.image.tag }}"
+        env:
+          GH_TOKEN: ${{ github.token }}

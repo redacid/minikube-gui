@@ -133,7 +133,7 @@ Nothing runs until you confirm.
 ## Documentation
 
 - [Guide](Docs/guide.md): settings, nodes, images, addons, host DNS, storage classes, VM disk, monitoring
-- [Building a custom minikube ISO](Docs/minikube-iso.md)
+- [Patched VM images](Docs/minikube-iso.md) for Longhorn and KubeVirt, and how to build your own
 
 ## Development
 

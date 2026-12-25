@@ -1,0 +1,4 @@
+systemctl is-active iscsid
+test -s /etc/iscsi/initiatorname.iscsi
+modprobe dm_crypt
+mount.nfs -V

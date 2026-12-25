@@ -21,7 +21,7 @@ NEXT    = $(or $(NEW),$(shell echo $(VERSION) | awk -F. -v part=$(BUMP) '\
 	part == "major" { print $$1 + 1 ".0.0" } part == "minor" { print $$1 "." $$2 + 1 ".0" } part == "patch" { print $$1 "." $$2 "." $$3 + 1 }'))
 REMOTE ?= origin
 
-.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site site-serve iso dns-image dns-image-test dns-image-check changelog bump tag push-tag release release-check release-notes
+.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site site-serve iso iso-test iso-notes dns-image dns-image-test dns-image-check changelog bump tag push-tag release release-check release-notes
 .DEFAULT_GOAL := help
 
 ## Build for development and start (ARGS="gui --nodes", ARGS=tui)
@@ -102,6 +102,17 @@ site-serve: $(SITE_VENV)/ready
 iso:
 	@test -n "$(ISO)" || { echo "Usage: make iso ISO=v1.38.1"; exit 1; }
 	minikube-iso/build.sh $(ISO)
+
+## Start the image built by `make iso` in a VM and check it (ISO=v1.38.1; needs KVM and QEMU)
+iso-test:
+	minikube-iso/test.sh $(ISO)
+
+# Used by the workflow: text of the release page of an image.
+iso-notes:
+	@echo "minikube $(ISO) VM image for the VM drivers (kvm2, qemu2, virtualbox) on x86_64, with what these need:"
+	@for feature in minikube-iso/features/*/; do echo "- $$(basename $$feature)"; done
+	@printf '\n%s\n' "Built from the minikube sources with the additions of minikube-iso/features. minikube itself is the official one. \
+	The .sources.tar file has the sources of the programs in the image and what is needed to build it again."
 
 ## Test the server of the patched ingress DNS (needs Docker)
 dns-image-test:

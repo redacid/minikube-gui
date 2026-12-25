@@ -19,7 +19,7 @@ nav:
   - Guide: guide.md
   - Development:
       - Build and release: development.md
-      - Custom minikube ISO: minikube-iso.md
+      - Patched VM images: minikube-iso.md
   - Changelog: changelog.md
 
 theme:

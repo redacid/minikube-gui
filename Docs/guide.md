@@ -28,7 +28,8 @@ team keeps in its own project, name it: `mkctl --config mkctl.toml gui`.
 - Start parameters apply when a cluster is deployed. An existing cluster keeps the ones it was created with.
 - `minikube start` flags that have no field go into "Other minikube start arguments".
 - Select text in the window with the mouse and copy it with Ctrl+C. **Copy** above the output copies all of it.
-- **Open file** next to ISO URL picks a local VM image. [Building a custom ISO](minikube-iso.md) has notes on making one.
+- **Open file** next to ISO URL picks a local VM image. [Patched VM images](minikube-iso.md) for
+  Longhorn and KubeVirt are ready to download.
 - The **Application** tab sets where `kubectl` and `minikube` are installed.
 
 ## Nodes
