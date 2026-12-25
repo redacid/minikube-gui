@@ -1,0 +1,17 @@
+{% extends "main.html" %}
+
+{% block tabs %}
+  {{ super() }}
+  <section class="hero">
+    <div class="hero__text">
+      <h1>Local Kubernetes,<br><em>no flags to memorize</em></h1>
+      <p>Create a minikube cluster, watch it and change it from a window, a text interface or the command line.</p>
+      <a class="md-button md-button--primary" href="{{ 'start/' | url }}">Get started</a>
+      <a class="md-button" href="{{ config.repo_url }}/releases">Download</a>
+    </div>
+    <img class="hero__shot" src="{{ 'images/cluster.png' | url }}" width="1180" height="780"
+      alt="The cluster page: state, load and all actions">
+  </section>
+{% endblock %}
+
+{% block content %}{{ page.content }}{% endblock %}

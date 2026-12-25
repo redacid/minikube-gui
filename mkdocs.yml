@@ -1,0 +1,82 @@
+# The documentation site: `make site`, or `make site-serve` while writing.
+# Besides Docs, packaging/site/pages.py makes pages from README.md and CHANGELOG.md.
+site_name: mkctl
+site_description: A local Kubernetes cluster without memorizing minikube flags
+site_url: https://redacid.github.io/minikube-gui/
+repo_url: https://github.com/redacid/minikube-gui
+repo_name: redacid/minikube-gui
+edit_uri: ""
+copyright: MIT license
+docs_dir: Docs
+site_dir: target/site
+watch: [README.md, CHANGELOG.md, packaging/site]
+hooks: [packaging/site/pages.py]
+extra_css: [assets/site.css]
+
+nav:
+  - Home: index.md
+  - Get started: start.md
+  - Guide: guide.md
+  - Development:
+      - Build and release: development.md
+      - Custom minikube ISO: minikube-iso.md
+  - Changelog: changelog.md
+
+theme:
+  name: material
+  custom_dir: packaging/site/theme
+  favicon: assets/icon.svg
+  logo: assets/icon.svg
+  font: {text: Inter, code: JetBrains Mono}
+  icon: {repo: fontawesome/brands/github}
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle: {icon: material/brightness-auto, name: Switch to light mode}
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-sunny, name: Switch to dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-night, name: Use the system setting}
+  features:
+    - content.code.copy
+    - navigation.footer
+    - navigation.instant
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.top
+    - navigation.tracking
+    - search.highlight
+    - search.suggest
+    - toc.follow
+    - toc.integrate
+
+plugins:
+  - search
+  # Fonts are served from the site itself: visitors make no requests to Google.
+  - privacy: {cache_dir: target/site-cache}
+  - glightbox
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+# With --strict a broken link stops the build.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn

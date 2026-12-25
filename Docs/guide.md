@@ -115,9 +115,9 @@ it makes the class of minikube the default again on every start.
 to paste into the settings file.
 
 ## VM disk
+
 `mkctl disk-extend` stops the cluster, copies the disk, grows it and starts the cluster again. It works with `kvm2` and one
-node. The backup stays next to the disk as `*.rawdisk.bak`; delete it when you no longer need it. The same steps
-without `mkctl` are in [KVM disk extend](kvm-disk-extend.md).
+node. The backup stays next to the disk as `*.rawdisk.bak`; delete it when you no longer need it.
 
 ## Monitoring
 

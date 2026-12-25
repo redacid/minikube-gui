@@ -9,13 +9,19 @@ BIN   := target/release/mkctl
 PKG   := target/package
 STAGE := $(PKG)/stage
 DIST  := target/dist
-SITE  := target/site
-# Address of the project for links on the site to files that are not a part of it.
+SITE_VENV := target/site-venv
+# Address of the project, written into the DNS image.
 REPO_URL ?=
 # The image built into mkctl.
 MKCTL_DNS_IMAGE ?= $(shell sed -n 's/^MKCTL_DNS_IMAGE = "\(.*\)"/\1/p' .cargo/config.toml)
 
-.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site dns-image dns-image-test dns-image-check release release-check
+# The next release: NEW, or the current version with one part raised.
+BUMP   ?= patch
+NEXT    = $(or $(NEW),$(shell echo $(VERSION) | awk -F. -v part=$(BUMP) '\
+	part == "major" { print $$1 + 1 ".0.0" } part == "minor" { print $$1 "." $$2 + 1 ".0" } part == "patch" { print $$1 "." $$2 "." $$3 + 1 }'))
+REMOTE ?= origin
+
+.PHONY: help dev run build lint test check stage deb rpm packages tarball dist clean-packages site site-serve dns-image dns-image-test dns-image-check changelog bump tag push-tag release release-check release-notes
 .DEFAULT_GOAL := help
 
 ## Build for development and start (ARGS="gui --nodes", ARGS=tui)
@@ -78,26 +84,19 @@ dist:
 	$(MAKE) packages tarball
 	cd $(DIST) && sha256sum * > SHA256SUMS
 
-# rustdoc needs a title in the first line; a page without one gets the name of its file.
-## Build the documentation site in target/site
-site:
-	rm -rf $(SITE)
-	mkdir -p $(SITE)/Docs $(PKG)/site/Docs
-	for page in README.md Docs/*.md; do \
-		{ head -n 1 "$$page" | grep '^# ' > /dev/null || printf '# %s\n\n' "$$(basename "$$page" .md)"; cat "$$page"; } \
-			> "$(PKG)/site/$$page"; \
-		rustdoc "$(PKG)/site/$$page" -o "$(SITE)/$$(dirname "$$page")" --html-in-header packaging/site-head.html || exit 1; \
-	done
-	mv $(SITE)/README.html $(SITE)/index.html
-	cp -r Docs/images $(SITE)/Docs/
-	# rustdoc numbers the sections from 0.1
-	sed -i -E 's/(title="[^"]*">|<a class="doc-anchor"[^>]*>§<\/a>)0(\.[0-9]+)+ /\1/g; s/(<a class="doc-anchor"[^>]*>)§/\1/g' \
-		$(SITE)/index.html $(SITE)/Docs/*.html
-	sed -i -E 's#href="\.\./README\.md"#href="../index.html"#g; s#href="((Docs/)?[a-z-]+)\.md"#href="\1.html"#g' \
-		$(SITE)/index.html $(SITE)/Docs/*.html
-	$(if $(REPO_URL),sed -i -E \
-		-e 's#href="(\.\./)?(AGENTS\.md|LICENSE|build-ingress-dns|\.cargo/[^"]*)"#href="$(REPO_URL)/blob/HEAD/\2"#g' \
-		$(SITE)/index.html $(SITE)/Docs/*.html)
+# The site generator in its own Python environment, with the versions and checksums of requirements.txt.
+$(SITE_VENV)/ready: packaging/site/requirements.txt
+	python3 -m venv $(SITE_VENV)
+	$(SITE_VENV)/bin/pip install --quiet --disable-pip-version-check --require-hashes -r $<
+	touch $@
+
+## Build the documentation site in target/site (needs Python 3.11 or newer)
+site: $(SITE_VENV)/ready
+	NO_MKDOCS_2_WARNING=1 $(SITE_VENV)/bin/mkdocs build --strict
+
+## Show the documentation site at http://127.0.0.1:8000 and update it while you write
+site-serve: $(SITE_VENV)/ready
+	NO_MKDOCS_2_WARNING=1 $(SITE_VENV)/bin/mkdocs serve
 
 ## Test the server of the patched ingress DNS (needs Docker)
 dns-image-test:
@@ -113,21 +112,51 @@ dns-image-check:
 	@DOCKER_CONFIG=$$(mktemp -d) docker manifest inspect $(MKCTL_DNS_IMAGE) > /dev/null || \
 		{ echo "$(MKCTL_DNS_IMAGE) is not published or not public"; exit 1; }
 
-## Commit and tag a new version (NEW=0.2.0); pushing the tag publishes it
-release:
-	@echo "$(NEW)" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Usage: make release NEW=0.2.0"; exit 1; }
-	@test -z "$$(git status --porcelain)" || { echo "Commit or stash your changes first"; exit 1; }
-	@! git rev-parse -q --verify "refs/tags/v$(NEW)" > /dev/null || { echo "Tag v$(NEW) already exists"; exit 1; }
-	sed -i '0,/^version = .*/s//version = "$(NEW)"/' Cargo.toml
-	cargo update --offline --package mkctl
-	$(MAKE) check
-	git diff --quiet || git commit -m "release $(NEW)" Cargo.toml Cargo.lock
-	git tag -a "v$(NEW)" -m "mkctl $(NEW)"
-	@echo "Publish it with: git push REMOTE HEAD v$(NEW)"
+## Show what the changelog of the next release will say
+changelog:
+	@packaging/changelog.sh new
 
-# Used by the release workflow: the tag has to match the version in Cargo.toml.
+## Commit the next version and its changelog (BUMP=patch, minor, major or NEW=1.2.3)
+bump:
+	@echo "$(NEXT)" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Usage: make $@ BUMP=patch|minor|major, or NEW=1.2.3"; exit 1; }
+	@test "$$(printf '%s\n' $(VERSION) $(NEXT) | sort -V | tail -n 1)" = "$(NEXT)" || { echo "$(NEXT) is older than $(VERSION)"; exit 1; }
+	@test -z "$$(git status --porcelain)" || { echo "Commit or stash changes first"; exit 1; }
+	@! git rev-parse -q --verify "refs/tags/v$(NEXT)" > /dev/null || { echo "Tag v$(NEXT) already exists"; exit 1; }
+	sed -i '0,/^version = .*/s//version = "$(NEXT)"/' Cargo.toml
+	cargo update --offline --package mkctl
+	packaging/changelog.sh add $(NEXT)
+	git diff --quiet || git commit -m "Release $(NEXT)" Cargo.toml Cargo.lock CHANGELOG.md
+
+## Tag the last commit with the version in Cargo.toml
+tag:
+	@test -z "$$(git status --porcelain)" || { echo "Commit or stash changes first"; exit 1; }
+	$(MAKE) release-check TAG=v$(VERSION)
+	git tag -a "v$(VERSION)" -m "mkctl $(VERSION)"
+
+## Push main and the tag to REMOTE; GitHub Actions then publish the release
+push-tag:
+	git push --atomic $(REMOTE) "v$(VERSION)^{commit}:refs/heads/main" "refs/tags/v$(VERSION)"
+
+## Release the current main: check, bump, tag, push-tag (BUMP=patch, minor, major or NEW=1.2.3)
+release:
+	@test "$$(git branch --show-current)" = main || { echo "Switch to main first"; exit 1; }
+	@test -z "$$(git status --porcelain)" || { echo "Commit or stash changes first"; exit 1; }
+	git fetch --tags $(REMOTE) main
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse FETCH_HEAD)" || \
+		{ echo "main differs from $(REMOTE): push or pull first. To finish a release that was not pushed: make push-tag"; exit 1; }
+	$(MAKE) check
+	$(MAKE) bump
+	$(MAKE) tag
+	$(MAKE) push-tag
+
+# Used by the release workflow: the tag must match the version in Cargo.toml and have release notes.
 release-check:
 	@test "$(TAG)" = "v$(VERSION)" || { echo "Tag $(TAG) does not match version $(VERSION) in Cargo.toml"; exit 1; }
+	@packaging/changelog.sh show $(VERSION) > /dev/null || { echo "CHANGELOG.md has nothing about $(VERSION)"; exit 1; }
+
+# Used by the release workflow: text of the release page.
+release-notes:
+	@packaging/changelog.sh show $(VERSION)
 
 ## Delete the built packages
 clean-packages:

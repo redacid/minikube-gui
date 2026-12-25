@@ -134,7 +134,6 @@ Nothing runs until you confirm.
 
 - [Guide](Docs/guide.md): settings, nodes, images, addons, host DNS, storage classes, VM disk, monitoring
 - [Building a custom minikube ISO](Docs/minikube-iso.md)
-- [Extending a KVM disk by hand](Docs/kvm-disk-extend.md)
 
 ## Development
 
@@ -158,7 +157,8 @@ make dev ARGS="gui --nodes"   # any other mkctl arguments
 make run                      # the same with an optimized build
 make check                    # linter and tests
 make packages                 # deb and rpm in target/dist
-make site                     # this documentation as a site in target/site
+make site                     # this documentation as a site in target/site (MkDocs, needs Python 3.11+)
+make site-serve               # the same at http://127.0.0.1:8000, updated while you write
 ```
 
 The patched ingress DNS is built from [build-ingress-dns](build-ingress-dns) and published to GitHub Packages. Its image
@@ -166,8 +166,24 @@ is a build setting, `MKCTL_DNS_IMAGE` in [.cargo/config.toml](.cargo/config.toml
 `MKCTL_DNS_IMAGE=example.org/ingress-dns:1.0 make build`.
 
 GitHub Actions test and package every push to `main` and every pull request, and publish this documentation to GitHub
-Pages. To release a version, run `make release NEW=0.2.0` and push the commit and the tag it makes: the packages appear in
-Releases once the tests pass.
+Pages.
+
+### Release a version
+
+From an up-to-date `main` without uncommitted changes:
+
+```sh
+make changelog               # what the release notes will say
+make release                 # 0.1.0 -> 0.1.1; BUMP=minor and BUMP=major raise the other parts
+make release NEW=1.0.0       # or name the version
+```
+
+This runs the checks, raises the version, adds the notes to [CHANGELOG.md](CHANGELOG.md), then commits, tags and pushes to
+`origin` (`REMOTE=name` for another). GitHub Actions build the packages and publish them with these notes. To edit the notes
+first, go step by step: `make bump`, change the file, `git commit -a --amend`, `make tag push-tag`.
+
+The notes are the subjects of the commits since the last tag. The first word chooses the group: "Add", "Fix", "Remove",
+anything else is a change; `feat:` and `fix:` work too. `docs:`, `ci:`, `test:`, `style:` and `chore:` are left out.
 
 [AGENTS.md](AGENTS.md) describes the code and its rules, for people and coding agents alike. The Makefile that `mkctl`
 replaced is in the `legacy-makefile` branch.

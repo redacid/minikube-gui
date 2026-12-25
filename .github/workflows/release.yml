@@ -1,6 +1,6 @@
 name: Release
 
-# `make release NEW=X.Y.Z` makes the tag.
+# `make release` makes the tag, and the changelog that the release page shows.
 on:
   push:
     tags: ["v*"]
@@ -14,6 +14,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Only commits of main are released
+        run: git merge-base --is-ancestor HEAD origin/main
       - run: make release-check TAG="$GITHUB_REF_NAME"
       # A release without it would leave clusters without DNS.
       - run: make dns-image-check
@@ -29,12 +33,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      - run: make -s release-notes > notes.md
       - uses: actions/download-artifact@v8
         with:
           name: packages
           path: dist
       - run: cd dist && sha256sum -c SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "mkctl $GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --notes-file notes.md --title "mkctl $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

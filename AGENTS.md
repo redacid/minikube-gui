@@ -13,6 +13,8 @@ The commands act on the developer's real cluster and computer.
 - Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `--help`.
 - To test cluster changes, use a separate profile through `--config FILE`, and delete it afterwards. Compare
   `~/.minikube/profiles/minikube/config.json` before and after. Do not run `dns` for a test profile: it changes the host.
+- `make release`, `make push-tag` and pushing a `v*` tag publish a release: only when asked. Try them in a clone with a local
+  remote.
 - To test `install`, use `--dir` with a temporary folder.
 - `.env` and `sa-token.txt` hold secrets. Do not print or commit them.
 - `~/.config/mkctl/config.toml` belongs to the user. Tests must write elsewhere.
@@ -24,7 +26,7 @@ make check                            # clippy with warnings as errors, then tes
 cargo test NAME                       # one test
 make dev ARGS="node list"             # run a debug build
 make packages                         # deb and rpm
-make site                             # README.md and Docs as HTML
+make site                             # README.md and Docs as a site; fails on a broken link
 ```
 
 Tests need no cluster, network or display.
@@ -51,7 +53,9 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/storage.rs` | Storage classes: editable fields, templates, validation, applying |
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
-| `packaging/` | deb script, rpm spec, menu entry, style of the site |
+| `packaging/` | deb script, rpm spec, menu entry |
+| `mkdocs.yml`, `packaging/site/` | The site: theme, landing page, and `pages.py`, which makes pages from sections of README.md. Renaming a section there means changing `pages.py` |
+| `CHANGELOG.md`, `packaging/changelog.sh` | Release notes, written from commit subjects by `make release` |
 | `.cargo/config.toml` | Build settings: the image of the patched DNS |
 | `.github/workflows/` | CI, the DNS image, release on a `v*` tag, GitHub Pages. They only call `make` targets |
 | `build-ingress-dns/` | Source, tests and Dockerfile of the patched DNS image. `make dns-image-test` needs Docker |
@@ -73,6 +77,8 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - Give `kubectl` an explicit `--context` and `minikube` an explicit `-p`. The current context may be another cluster.
 - Never block the interface thread: slow work goes through `Session`, in a background thread.
 - Keep the three interfaces equal in what they can do.
+- A commit subject becomes a line of the release notes: write it for the user, starting with Add, Fix, Remove or Change. Prefix
+  what users do not notice with `docs:`, `ci:`, `test:`, `style:` or `chore:`.
 - Do not add a dependency for what the standard library or an existing one does.
 - Interface text and comments are in English. Comments explain why, not what.
 - The application is for everyone: no paths, names or domains of one developer in code, defaults or documents. Show paths
