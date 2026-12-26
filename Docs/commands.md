@@ -76,6 +76,7 @@ Options of `node add`:
 |---|---|
 | `mkctl addons` | Enables the [addons](components.md#addons) from the settings and the chosen ingress DNS, disables the rest |
 | `mkctl storage` | Applies the [storage classes](components.md#storage-classes) from the settings |
+| `mkctl longhorn` | Installs [Longhorn](components.md#longhorn) with its settings, or applies them to an installed one |
 | `mkctl metrics` | Installs [metrics-server](components.md#metrics-server) |
 
 ## Images

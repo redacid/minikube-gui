@@ -1,6 +1,7 @@
 //! What an action is about to do, shown before it runs, and the settings it uses.
 use crate::config::Config;
 use crate::ingress_dns;
+use crate::longhorn;
 use crate::ops::{self, Action};
 use crate::root::{DNSMASQ_IP, NM_CONF, RESOLV, RESOLV_BACKUP};
 use crate::storage;
@@ -20,6 +21,7 @@ pub struct Facts {
     in_vm: bool,
     in_memory: Vec<&'static str>,
     disk: u64,
+    longhorn: longhorn::Live,
 }
 
 #[derive(Default)]
@@ -33,6 +35,9 @@ pub fn settings_of(action: &Action) -> Option<&'static [&'static str]> {
     Some(match action {
         Action::Addons => &["addons", "ingress_dns"],
         Action::StorageClasses => &["storage_classes"],
+        Action::Longhorn => {
+            &["longhorn_version", "longhorn_data_path", "longhorn_replicas", "longhorn_reclaim", "longhorn_default"]
+        }
         Action::MetricsServer => &["metrics_server"],
         Action::DnsSetup => &["domains"],
         Action::DnsRestore => &[],
@@ -55,6 +60,7 @@ impl Facts {
                 facts.dns_image = ingress_dns::pod(cfg, "{.spec.containers[0].image}")?;
             }
             Action::StorageClasses => facts.classes = storage::live(cfg)?,
+            Action::Longhorn => facts.longhorn = longhorn::read(cfg)?,
             Action::DnsSetup => facts.dns_ip = ingress_dns::pod(cfg, "{.status.podIP}")?,
             Action::DiskExtend { .. } => facts.disk = ops::disk(cfg)?.1,
             _ => {}
@@ -113,6 +119,27 @@ pub fn plan(action: &Action, cfg: &Config, facts: &Facts) -> Plan {
                 plan.steps.push("Existing volumes stay as they are".into());
             }
             plan.warnings.extend(cfg.storage_classes.iter().filter_map(|c| c.warning(&cfg.addons)));
+        }
+        Action::Longhorn => {
+            let live = &facts.longhorn;
+            let installed = !live.version.is_empty();
+            if installed {
+                step(format!("Longhorn {} is installed: apply it again with these settings", live.version));
+            }
+            step(format!("Download and apply {}", longhorn::url(cfg)));
+            step(format!("Keep volumes in {} of each node", cfg.longhorn_data_path));
+            let copies = if cfg.longhorn_replicas == 1 { "1 copy".into() } else { format!("{} copies", cfg.longhorn_replicas) };
+            let default = if cfg.longhorn_default { ", the only default class" } else { "" };
+            step(format!(
+                "Make the storage class {} with {copies} of each volume, reclaim policy {}{default}",
+                longhorn::CLASS, cfg.longhorn_reclaim
+            ));
+            step("Wait until it is ready, up to 15 minutes. The first time it downloads its images".into());
+            if installed {
+                step("Existing volumes stay in their folder and keep their number of copies and reclaim policy".into());
+            }
+            longhorn::obstacle(live, &cfg.longhorn_version).into_iter().for_each(|why| warn(format!("This will fail. {why}")));
+            longhorn::warnings(cfg, live).into_iter().for_each(warn);
         }
         Action::MetricsServer => {
             step(format!("Download and apply {}", ops::metrics_server_url(cfg)));

@@ -1,3 +1,4 @@
+use crate::longhorn;
 use crate::storage::{self, StorageClass};
 use crate::vm_image;
 use anyhow::{Context, Result, ensure};
@@ -39,6 +40,18 @@ pub struct Config {
     /// Where kubectl and minikube are installed: an absolute path, or one starting with `~/`.
     pub install_dir: String,
     pub storage_classes: Vec<StorageClass>,
+    /// Install Longhorn as a part of `deploy`.
+    pub longhorn: bool,
+    /// Version of Longhorn, or `latest`.
+    pub longhorn_version: String,
+    /// Folder on the nodes where Longhorn keeps the volumes.
+    pub longhorn_data_path: String,
+    /// Copies of each volume, on different nodes.
+    pub longhorn_replicas: u32,
+    /// `Delete` or `Retain`.
+    pub longhorn_reclaim: String,
+    /// Make the class of Longhorn the default.
+    pub longhorn_default: bool,
     /// Any other `minikube start` flags, by name without the dashes.
     pub flags: BTreeMap<String, Value>,
 }
@@ -68,6 +81,12 @@ impl Default for Config {
             token_file: "sa-token.txt".into(),
             install_dir: "/usr/local/bin".into(),
             storage_classes: storage::defaults(),
+            longhorn: false,
+            longhorn_version: longhorn::VERSION.into(),
+            longhorn_data_path: "/data/longhorn".into(),
+            longhorn_replicas: 1,
+            longhorn_reclaim: "Delete".into(),
+            longhorn_default: false,
             flags: BTreeMap::new(),
         }
     }
@@ -162,6 +181,29 @@ impl Config {
             "metrics-server version is a number such as 0.8.0, or latest"
         );
         storage::validate(&self.storage_classes)?;
+        ensure!(
+            self.longhorn_version == "latest" || crate::tools::clean(&self.longhorn_version).is_ok(),
+            "Longhorn version is a number such as {}, or latest",
+            longhorn::VERSION
+        );
+        // It goes into YAML and is a folder on the nodes.
+        let path = &self.longhorn_data_path;
+        ensure!(
+            path.len() > 1 && path.starts_with('/') && !path.contains("..")
+                && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c)),
+            "Longhorn data folder is a full path on the nodes such as /data/longhorn"
+        );
+        // The limit of Longhorn.
+        ensure!((1..=20).contains(&self.longhorn_replicas), "Longhorn keeps from 1 to 20 copies of a volume");
+        ensure!(
+            storage::RECLAIM.contains(&self.longhorn_reclaim.as_str()),
+            "longhorn_reclaim is one of {}",
+            storage::RECLAIM.join(", ")
+        );
+        ensure!(
+            !self.longhorn_default || !self.storage_classes.iter().any(|c| c.enabled && c.default),
+            "only one storage class can be the default: the one of Longhorn or one of yours"
+        );
         for d in &self.domains {
             ensure!(is_dns_name(d), "invalid domain {d:?}");
         }
@@ -187,7 +229,7 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_and_unknown_values() {
-        for bad in ["domains = ['../../etc/x']", "domains = ['a b']", "profile = '--all'", "ingress_dns = 'x'", "vm_image = 'x'", "vm_image = 'own'", "metrics_server = '../x'", "profle = 'x'"] {
+        for bad in ["domains = ['../../etc/x']", "domains = ['a b']", "profile = '--all'", "ingress_dns = 'x'", "vm_image = 'x'", "vm_image = 'own'", "metrics_server = '../x'", "longhorn_version = '../x'", "longhorn_data_path = 'data'", "longhorn_data_path = '/a\" b'", "longhorn_replicas = 0", "longhorn_reclaim = 'x'", "profle = 'x'"] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
     }

@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::images::{self, Image, human_size};
 use crate::info::{self, Section};
 use crate::ingress_dns;
+use crate::longhorn;
 use crate::nodes::{self, NewNodes, Node};
 use crate::run::{Runner, capture};
 use crate::storage;
@@ -30,6 +31,7 @@ pub enum Action {
     NodeRemove(String),
     Addons,
     StorageClasses,
+    Longhorn,
     MetricsServer,
     DnsSetup,
     DnsRestore,
@@ -55,7 +57,7 @@ const OWN_ADDONS: [&str; 2] = ["ingress", "ingress-dns"];
 /// Menu shared by the TUI and the GUI.
 pub const MENU: &[(&str, Rgb, &[Action])] = &[
     ("Cluster", BLUE, &[Action::Deploy, Action::Start, Action::Stop, Action::Destroy]),
-    ("Components", YELLOW, &[Action::Addons, Action::StorageClasses, Action::MetricsServer]),
+    ("Components", YELLOW, &[Action::Addons, Action::StorageClasses, Action::Longhorn, Action::MetricsServer]),
     ("Host DNS", CYAN, &[Action::DnsSetup, Action::DnsRestore]),
     ("Access", RED, &[Action::ServiceAccount, Action::ApiCheck]),
     ("Host", ORANGE, &[Action::DiskExtend { size_gb: None, backup: true }]),
@@ -72,6 +74,7 @@ impl Action {
             Self::NodeRemove(_) => "Delete node",
             Self::Addons => "Apply addons",
             Self::StorageClasses => "Apply storage classes",
+            Self::Longhorn => "Install Longhorn",
             Self::MetricsServer => "Install metrics-server",
             Self::DnsSetup => "Set up DNS",
             Self::DnsRestore => "Restore system DNS",
@@ -137,6 +140,7 @@ pub fn execute(action: Action, cfg: &Config, r: &Runner) -> Result<()> {
         Action::NodeRemove(node) => nodes::remove(cfg, r, &node),
         Action::Addons => addons(cfg, r),
         Action::StorageClasses => storage::apply(cfg, r),
+        Action::Longhorn => longhorn::install(cfg, r),
         Action::MetricsServer => metrics_server(cfg, r),
         Action::DnsSetup => dns_setup(cfg, r),
         Action::DnsRestore => {
@@ -217,9 +221,16 @@ fn deploy(cfg: &Config, r: &Runner) -> Result<()> {
          (addons, storage classes, metrics-server, DNS)",
         cfg.profile
     );
+    // Better now than after the cluster is made.
+    ensure!(
+        !cfg.longhorn || !(cfg.vm_image == "standard" || ["docker", "podman"].contains(&cfg.driver.as_str())),
+        "Longhorn needs the patched VM image and a driver with VMs such as kvm2: change vm_image, or switch off longhorn"
+    );
     let iso_url = vm_image::prepare(cfg, r)?;
     r.run("minikube", &start_args(cfg, &iso_url))?;
-    for step in [Action::Addons, Action::StorageClasses, Action::MetricsServer, Action::DnsSetup] {
+    let longhorn = cfg.longhorn.then_some(Action::Longhorn);
+    let steps = [Action::Addons, Action::StorageClasses].into_iter().chain(longhorn);
+    for step in steps.chain([Action::MetricsServer, Action::DnsSetup]) {
         r.log(format!("== {}", step.title()));
         execute(step, cfg, r)?;
     }

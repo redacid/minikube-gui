@@ -41,18 +41,11 @@ afterwards get the standard one. `mkctl node add` always takes the image of the 
 
 ### Longhorn
 
-Set its data path to a folder in `/data`, such as `/data/longhorn` (`defaultSettings.defaultDataPath` in the Helm chart). The
-default, `/var/lib/longhorn`, is in the memory of the VM and is lost when it stops. With one node also set one replica.
-Encrypted volumes do not work: the image has no `cryptsetup`.
+Run **Install Longhorn**, or `mkctl longhorn`, see [Longhorn](components.md#longhorn). Encrypted volumes do not work: the image has no
+`cryptsetup`.
 
-```sh
-helm repo add longhorn https://charts.longhorn.io
-helm install longhorn longhorn/longhorn --namespace longhorn-system --create-namespace \
-  --set defaultSettings.defaultDataPath=/data/longhorn \
-  --set defaultSettings.defaultReplicaCount=1 \
-  --set persistence.defaultClassReplicaCount=1 \
-  --set persistence.defaultClass=false
-```
+If you install it in another way, set its data path to a folder in `/data`, such as `/data/longhorn`. The default,
+`/var/lib/longhorn`, is in the memory of the VM and is lost when it stops. With one node also set one replica.
 
 With several nodes a volume can be on another node than its pod, and the nodes stop one after another. What a program wrote
 in the last moments and did not flush to the disk is then lost. Stop such programs before `mkctl stop`.

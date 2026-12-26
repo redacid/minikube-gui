@@ -41,18 +41,11 @@ mkctl deploy --vm-image target/iso/minikube-v1.38.1-mkctl.1-amd64.iso
 
 ### Longhorn
 
-Задайте для його даних теку в `/data`, наприклад `/data/longhorn` (`defaultSettings.defaultDataPath` у чарті Helm). Типова
-`/var/lib/longhorn` лежить в оперативній пам'яті VM і зникає, коли та зупиняється. Якщо нода одна, задайте також одну
-репліку. Шифровані томи не працюють: в образі немає `cryptsetup`.
+Виконайте **Install Longhorn** або `mkctl longhorn`, див. [Longhorn](components.md#longhorn). Шифровані томи не працюють: в образі
+немає `cryptsetup`.
 
-```sh
-helm repo add longhorn https://charts.longhorn.io
-helm install longhorn longhorn/longhorn --namespace longhorn-system --create-namespace \
-  --set defaultSettings.defaultDataPath=/data/longhorn \
-  --set defaultSettings.defaultReplicaCount=1 \
-  --set persistence.defaultClassReplicaCount=1 \
-  --set persistence.defaultClass=false
-```
+Якщо встановлюєте його інакше, задайте для даних теку в `/data`, наприклад `/data/longhorn`. Типова `/var/lib/longhorn` лежить в
+оперативній пам'яті VM і зникає, коли та зупиняється. Якщо нода одна, задайте також одну репліку.
 
 Якщо нод кілька, том може лежати не на тій ноді, де працює його под, а ноди зупиняються по черзі. Тому те, що програма записала
 в останні миті й не скинула на диск, втрачається. Зупиняйте такі програми перед `mkctl stop`.

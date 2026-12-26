@@ -47,11 +47,13 @@ const fn f(key: &'static str, label: &'static str, hint: &'static str, kind: Kin
     Field { key, label, hint, kind }
 }
 
+pub const RECLAIM: &[&str] = &["Delete", "Retain"];
+
 /// What can be edited in a class, for the GUI and the TUI.
 pub const FIELDS: &[Field] = &[
     f("name", "Name", "my-class", Kind::Text),
     f("provisioner", "Provisioner", "example.com/driver", Kind::Text),
-    f("reclaim_policy", "Volume after its claim is deleted", "", Kind::Choice(&["Delete", "Retain"])),
+    f("reclaim_policy", "Volume after its claim is deleted", "", Kind::Choice(RECLAIM)),
     f("volume_binding_mode", "Create the volume", "", Kind::Choice(&["Immediate", "WaitForFirstConsumer"])),
     f("allow_expansion", "Volumes can grow", "", Kind::Switch(false)),
     f("default", "Default class", "", Kind::Switch(false)),
@@ -60,10 +62,11 @@ pub const FIELDS: &[Field] = &[
 ];
 
 /// Starting points for a new class.
-pub const TEMPLATES: [&str; 4] = [
+pub const TEMPLATES: [&str; 5] = [
     "hostPath, one node",
     "CSI hostpath, with snapshots",
     "Rancher local path, several nodes",
+    "Longhorn, copies on several nodes",
     "Empty, for any other provisioner",
 ];
 
@@ -72,10 +75,19 @@ pub fn template(index: usize) -> StorageClass {
         0 => ("my-hostpath", "k8s.io/minikube-hostpath", "Immediate"),
         1 => ("my-csi-hostpath", "hostpath.csi.k8s.io", "Immediate"),
         2 => ("my-local-path", "rancher.io/local-path", "WaitForFirstConsumer"),
+        3 => ("my-longhorn", "driver.longhorn.io", "Immediate"),
         _ => ("my-class", "", "Immediate"),
     };
-    let volume_binding_mode = mode.into();
-    StorageClass { name: name.into(), provisioner: provisioner.into(), volume_binding_mode, ..Default::default() }
+    let longhorn = index == 3;
+    let parameters = if longhorn { &["numberOfReplicas=2", "staleReplicaTimeout=30", "fsType=ext4"][..] } else { &[] };
+    StorageClass {
+        name: name.into(),
+        provisioner: provisioner.into(),
+        volume_binding_mode: mode.into(),
+        allow_expansion: longhorn,
+        parameters: parameters.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
+    }
 }
 
 /// Stand-ins for the AWS classes, so that manifests written for EKS work unchanged.
@@ -234,7 +246,7 @@ pub fn name_of(live: &Value) -> &str {
     live["metadata"]["name"].as_str().unwrap_or_default()
 }
 
-fn is_default(live: &Value) -> bool {
+pub fn is_default(live: &Value) -> bool {
     live["metadata"]["annotations"][DEFAULT_CLASS] == "true"
 }
 
@@ -294,6 +306,16 @@ pub fn steps<'a>(cfg: &'a Config, live: &'a [Value]) -> Vec<Step<'a>> {
     steps
 }
 
+fn not_default(cfg: &Config, r: &Runner, name: &str) -> Result<()> {
+    ops::kubectl(cfg, r, &["annotate", "--overwrite", "storageclass", name, &format!("{DEFAULT_CLASS}=false")], None)
+}
+
+/// Takes the mark of the default class from all others: with two Kubernetes takes the newer one.
+pub fn only_default(cfg: &Config, r: &Runner, name: &str) -> Result<()> {
+    let live = live(cfg)?;
+    live.iter().filter(|l| is_default(l) && name_of(l) != name).try_for_each(|l| not_default(cfg, r, name_of(l)))
+}
+
 /// Existing volumes do not depend on their class and stay.
 pub fn apply(cfg: &Config, r: &Runner) -> Result<()> {
     let kubectl = |args: &[&str]| r.run("kubectl", &[&["--context", cfg.profile.as_str()], args].concat());
@@ -309,9 +331,7 @@ pub fn apply(cfg: &Config, r: &Runner) -> Result<()> {
                 ops::apply(cfg, r, &class.manifest().to_string())?;
             }
             Step::Delete(name) => kubectl(&["delete", "storageclass", name])?,
-            Step::NotDefault(name) => {
-                kubectl(&["annotate", "--overwrite", "storageclass", name, &format!("{DEFAULT_CLASS}=false")])?;
-            }
+            Step::NotDefault(name) => not_default(cfg, r, name)?,
         }
     }
     Ok(())
@@ -453,13 +473,13 @@ mod tests {
     #[test]
     fn bad_classes_are_refused() {
         validate(&defaults()).unwrap();
-        (0..3).for_each(|i| validate(&[template(i)]).unwrap());
+        (0..4).for_each(|i| validate(&[template(i)]).unwrap());
         let bad = |change: &dyn Fn(&mut Vec<StorageClass>)| {
             let mut classes = defaults();
             change(&mut classes);
             validate(&classes).unwrap_err().to_string()
         };
-        assert!(bad(&|c| add(c, 3)).contains("enter a provisioner"));
+        assert!(bad(&|c| add(c, 4)).contains("enter a provisioner"));
         assert!(bad(&|c| c[0].name = "Big".into()).contains("invalid"));
         assert!(bad(&|c| c[0].name = "gp3".into()).contains("two"));
         assert!(bad(&|c| c[0].parameters = vec!["x".into()]).contains("key=value"));

@@ -1,5 +1,6 @@
 //! The settings form: one description of every parameter, drawn by both the GUI and the TUI.
 use crate::config::{Config, INGRESS_DNS_KINDS};
+use crate::longhorn;
 use crate::storage;
 use crate::vm_image;
 use anyhow::{Context, Result, bail};
@@ -144,6 +145,14 @@ pub const GROUPS: &[Group] = &[
     ]},
     Group { title: "Storage classes", color: PINK, fields: &[
         f("storage_classes", "Storage classes", "none", StorageClasses),
+    ]},
+    Group { title: "Longhorn", color: GREEN, fields: &[
+        f("longhorn", "Install Longhorn with a new cluster", "", Switch(false)),
+        f("longhorn_version", "Longhorn version", longhorn::VERSION, Suggest(&[longhorn::VERSION, "latest"])),
+        f("longhorn_data_path", "Folder for volumes on the nodes", "/data/longhorn", Text),
+        f("longhorn_replicas", "Copies of each volume, on different nodes", "1", Number),
+        f("longhorn_reclaim", "Volume after its claim is deleted", "", Choice(storage::RECLAIM)),
+        f("longhorn_default", "Make longhorn the default class", "", Switch(false)),
     ]},
     Group { title: "Access", color: RED, fields: &[
         f("service_account", "Admin service account", "mkctl-admin", Text),
@@ -318,6 +327,7 @@ impl Form {
                 let value = match (value, field.kind) {
                     (Some(value), _) => value,
                     (None, List | Addons) => Value::Array(vec![]),
+                    (None, Switch(default)) => default.into(),
                     (None, Number) => bail!("{}: enter a whole number", field.label),
                     (None, _) => "".into(),
                 };
@@ -405,6 +415,18 @@ mod tests {
         form.values.insert("preload", "true".into());
         form.values.insert("nodes", String::new());
         assert_eq!(form.to_config().unwrap().flags.len(), 2);
+    }
+
+    #[test]
+    fn switches_of_the_application_are_stored_both_ways() {
+        let mut form = Form::new(Config::default());
+        assert_eq!(form.values["longhorn"], "false");
+        form.values.insert("longhorn", "true".into());
+        let on = form.to_config().unwrap();
+        assert!(on.longhorn);
+        let mut form = Form::new(on);
+        form.values.insert("longhorn", "false".into());
+        assert!(!form.to_config().unwrap().longhorn);
     }
 
     #[test]

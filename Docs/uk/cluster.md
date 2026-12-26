@@ -6,7 +6,7 @@
 
 1. `minikube start` з вашими [налаштуваннями](settings.md): VM, Kubernetes, мережа.
 2. [Розширення](components.md#розширення), зокрема контролер ingress і DNS-сервер.
-3. [Класи сховища](components.md#класи-сховища).
+3. [Класи сховища](components.md#класи-сховища), а також [Longhorn](components.md#longhorn), якщо ви ввімкнули його в налаштуваннях.
 4. [metrics-server](components.md#metrics-server) — для показників процесора й пам'яті.
 5. [DNS комп'ютера](dns.md), щоб ваші домени відкривалися на ньому. Саме для цього кроку потрібен пароль.
 
@@ -23,8 +23,11 @@ Deploy лише створює. Якщо кластер із такою назв
 | `minikube start` | `mkctl destroy`, потім `mkctl deploy` |
 | Apply addons | `mkctl addons`, `mkctl storage`, `mkctl metrics`, `mkctl dns setup` |
 | Apply storage classes | `mkctl storage`, `mkctl metrics`, `mkctl dns setup` |
+| Install Longhorn | `mkctl longhorn`, `mkctl metrics`, `mkctl dns setup` |
 | Install metrics-server | `mkctl metrics`, `mkctl dns setup` |
 | Set up DNS | `mkctl dns setup` |
+
+Якщо ввімкнено Longhorn, виконайте `mkctl longhorn` після `mkctl storage`.
 
 Крок можна виконати ще раз, навіть якщо він уже спрацював.
 

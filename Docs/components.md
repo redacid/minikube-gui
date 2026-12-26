@@ -60,6 +60,7 @@ starts a new one:
 | hostPath, one node | `k8s.io/minikube-hostpath` | `storage-provisioner` |
 | CSI hostpath, with snapshots | `hostpath.csi.k8s.io` | `csi-hostpath-driver` |
 | Rancher local path, several nodes | `rancher.io/local-path` | `storage-provisioner-rancher` |
+| Longhorn, copies on several nodes | `driver.longhorn.io` | none, [install Longhorn](#longhorn) |
 | Empty, for any other provisioner | yours | |
 
 The fields of a class:
@@ -93,8 +94,37 @@ addon, run **Apply addons**, then switch on **Default class** for yours and run 
 
 ### Longhorn
 
-Longhorn needs programs the standard VM image does not have. Choose the [patched one](minikube-iso.md) before you
-deploy.
+![Install Longhorn: the steps and the settings](images/longhorn.png)
+
+[Longhorn](https://longhorn.io) keeps copies of a volume on several nodes and makes snapshots and backups. It needs programs the
+standard VM image does not have, so choose the [patched one](minikube-iso.md) before you deploy.
+
+**Install Longhorn**, or `mkctl longhorn`, shows its settings and what will be done, then installs it and waits until it is ready.
+The first time takes several minutes. To get it together with a new cluster, switch on **Install Longhorn with a new cluster** on the
+**Longhorn** tab of the settings.
+
+Volumes are made by the class `longhorn`:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  storageClassName: longhorn
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+```
+
+To change the settings, run the action again. Volumes that exist keep their number of copies and reclaim policy. A new folder is used
+only by nodes added later. A newer version is installed the same way: one minor version at a time, and never back.
+
+- **Copies.** Each copy is on a node of its own. With more copies than nodes volumes work, but Longhorn shows them as degraded.
+- **Several classes.** The template **Longhorn, copies on several nodes** starts a class with your own parameters.
+- **Web interface.** `kubectl -n longhorn-system port-forward service/longhorn-frontend 8080:80`, then open http://localhost:8080.
+
+`mkctl` does not remove Longhorn: that deletes all its volumes. The
+[documentation of Longhorn](https://longhorn.io/docs/latest/deploy/uninstall/) tells how.
 
 ## metrics-server
 

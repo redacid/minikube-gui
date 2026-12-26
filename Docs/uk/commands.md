@@ -76,6 +76,7 @@
 |---|---|
 | `mkctl addons` | Вмикає [розширення](components.md#розширення) з налаштувань і вибраний DNS для ingress, решту вимикає |
 | `mkctl storage` | Застосовує [класи сховища](components.md#класи-сховища) з налаштувань |
+| `mkctl longhorn` | Встановлює [Longhorn](components.md#longhorn) з його налаштуваннями або застосовує їх до вже встановленого |
 | `mkctl metrics` | Встановлює [metrics-server](components.md#metrics-server) |
 
 ## Образи

@@ -161,6 +161,17 @@ A folder of this computer inside the cluster.
 `storage_classes` in the file, a section `[[storage_classes]]` for each class. The fields are described in
 [Your own classes](components.md#your-own-classes); `enabled = false` keeps a class in the settings without applying it.
 
+## Longhorn
+
+| Setting | In the file | Default | Meaning |
+|---|---|---|---|
+| Install Longhorn with a new cluster | `longhorn` | off | Makes [Longhorn](components.md#longhorn) a part of deploy. Needs the `patched` VM image, or your own with iSCSI |
+| Longhorn version | `longhorn_version` | `1.13.1` | A number, or `latest`. The default was tried with the patched images |
+| Folder for volumes on the nodes | `longhorn_data_path` | `/data/longhorn` | In a VM only `/data` is on the disk |
+| Copies of each volume, on different nodes | `longhorn_replicas` | `1` | From 1 to 20, but not more than there are nodes |
+| Volume after its claim is deleted | `longhorn_reclaim` | `Delete` | `Delete`, or `Retain` to keep the data |
+| Make longhorn the default class | `longhorn_default` | off | For claims that name no class. See [Your class as the default](components.md#your-class-as-the-default) |
+
 ## Access
 
 | Setting | In the file | Default | Meaning |

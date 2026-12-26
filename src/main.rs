@@ -3,6 +3,7 @@ mod gui;
 mod images;
 mod info;
 mod ingress_dns;
+mod longhorn;
 mod nodes;
 mod ops;
 mod plan;
@@ -99,6 +100,8 @@ enum Cmd {
         #[arg(long, conflicts_with = "list")]
         templates: bool,
     },
+    /// Install Longhorn with the settings, or apply them to an installed one
+    Longhorn,
     /// Install metrics-server
     Metrics,
     /// Point host DNS at the cluster, or undo it
@@ -292,6 +295,7 @@ fn run(cli: Cli) -> Result<()> {
             return Ok(());
         }
         Cmd::Storage { .. } => Action::StorageClasses,
+        Cmd::Longhorn => Action::Longhorn,
         Cmd::Metrics => Action::MetricsServer,
         Cmd::Dns(DnsCmd::Setup) => Action::DnsSetup,
         Cmd::Dns(DnsCmd::Restore) => Action::DnsRestore,

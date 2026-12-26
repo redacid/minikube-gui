@@ -6,7 +6,7 @@
 
 1. `minikube start` with your [settings](settings.md): the VM, Kubernetes, the network.
 2. [Addons](components.md#addons), including the ingress controller and the DNS server.
-3. [Storage classes](components.md#storage-classes).
+3. [Storage classes](components.md#storage-classes), and [Longhorn](components.md#longhorn) if you switched it on in the settings.
 4. [metrics-server](components.md#metrics-server), for the CPU and memory figures.
 5. [Host DNS](dns.md), so that your domains open on this computer. This is the step that needs your password.
 
@@ -23,8 +23,11 @@ remaining steps, each is an action of its own:
 | `minikube start` | `mkctl destroy`, then `mkctl deploy` |
 | Apply addons | `mkctl addons`, `mkctl storage`, `mkctl metrics`, `mkctl dns setup` |
 | Apply storage classes | `mkctl storage`, `mkctl metrics`, `mkctl dns setup` |
+| Install Longhorn | `mkctl longhorn`, `mkctl metrics`, `mkctl dns setup` |
 | Install metrics-server | `mkctl metrics`, `mkctl dns setup` |
 | Set up DNS | `mkctl dns setup` |
+
+If Longhorn is switched on, run `mkctl longhorn` after `mkctl storage`.
 
 You can run a step again even if it has worked before.
 

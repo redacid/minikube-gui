@@ -61,6 +61,7 @@ mkctl addons            # застосувати
 | hostPath, one node (одна нода) | `k8s.io/minikube-hostpath` | `storage-provisioner` |
 | CSI hostpath, with snapshots (зі знімками) | `hostpath.csi.k8s.io` | `csi-hostpath-driver` |
 | Rancher local path, several nodes (кілька нод) | `rancher.io/local-path` | `storage-provisioner-rancher` |
+| Longhorn, copies on several nodes (копії на кількох нодах) | `driver.longhorn.io` | жодного, [встановіть Longhorn](#longhorn) |
 | Empty, for any other provisioner (порожній) | ваш | |
 
 Поля класу:
@@ -94,8 +95,38 @@ mkctl storage                 # застосувати
 
 ### Longhorn
 
-Longhorn потребує програм, яких немає у звичайному образі VM. Перш ніж створювати кластер,
-виберіть [доповнений образ](minikube-iso.md).
+![Install Longhorn: кроки й налаштування](../images/longhorn.png)
+
+[Longhorn](https://longhorn.io) тримає копії тому на кількох нодах, робить знімки й резервні копії. Йому потрібні програми, яких
+немає у стандартному образі VM, тому перш ніж створювати кластер, виберіть [доповнений образ](minikube-iso.md).
+
+**Install Longhorn**, або `mkctl longhorn`, показує його налаштування і що саме буде зроблено, а тоді встановлює й чекає, доки він
+буде готовий. Уперше це триває кілька хвилин. Щоб отримати його разом із новим кластером, увімкніть **Install Longhorn with a new
+cluster** на вкладці **Longhorn** у налаштуваннях.
+
+Томи створює клас `longhorn`:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  storageClassName: longhorn
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+```
+
+Щоб змінити налаштування, виконайте дію ще раз. Наявні томи зберігають свою кількість копій і правило видалення. Нову теку
+використовують лише ноди, додані пізніше. Новіша версія встановлюється так само: по одній мінорній версії за раз і ніколи назад.
+
+- **Копії.** Кожна копія лежить на окремій ноді. Якщо копій більше, ніж нод, томи працюють, але Longhorn позначає їх як degraded.
+- **Кілька класів.** Шаблон **Longhorn, copies on several nodes** створює клас із вашими параметрами.
+- **Вебінтерфейс.** `kubectl -n longhorn-system port-forward service/longhorn-frontend 8080:80`, потім відкрийте
+  http://localhost:8080.
+
+`mkctl` не видаляє Longhorn: разом із ним зникли б усі його томи. Як це зробити, описано в
+[документації Longhorn](https://longhorn.io/docs/latest/deploy/uninstall/).
 
 ## metrics-server
 

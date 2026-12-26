@@ -173,6 +173,17 @@ provisioner = "k8s.io/minikube-hostpath"
 `storage_classes` у файлі, окремий розділ `[[storage_classes]]` для кожного класу. Поля описано в розділі
 [Власні класи](components.md#власні-класи); з `enabled = false` клас лишається в налаштуваннях, але не застосовується.
 
+## Longhorn
+
+| Налаштування | У файлі | Типово | Що означає |
+|---|---|---|---|
+| Install Longhorn with a new cluster | `longhorn` | вимкнено | Робить [Longhorn](components.md#longhorn) частиною створення кластера. Потрібен образ VM `patched` або власний з iSCSI |
+| Longhorn version | `longhorn_version` | `1.13.1` | Число або `latest`. Типову версію випробувано з доповненими образами |
+| Folder for volumes on the nodes | `longhorn_data_path` | `/data/longhorn` | У VM на диску лежить лише `/data` |
+| Copies of each volume, on different nodes | `longhorn_replicas` | `1` | Від 1 до 20, але не більше, ніж нод |
+| Volume after its claim is deleted | `longhorn_reclaim` | `Delete` | `Delete`, або `Retain`, щоб зберегти дані |
+| Make longhorn the default class | `longhorn_default` | вимкнено | Для заявок, у яких клас не вказано. Див. [Зробити свій клас типовим](components.md#зробити-свій-клас-типовим) |
+
 ## Access
 
 Доступ.
