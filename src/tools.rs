@@ -133,7 +133,7 @@ impl Tool {
         }
     }
 
-    fn version_of(self, path: &Path) -> Result<String> {
+    pub fn version_of(self, path: &Path) -> Result<String> {
         let path = path.to_str().context("path is not UTF-8")?;
         let (args, pointer): (&[&str], _) = match self {
             Self::Kubectl => (&["version", "--client", "-o", "json"], "/clientVersion/gitVersion"),
@@ -245,7 +245,7 @@ fn download(r: &Runner, tool: Tool, version: &str, dir: &Path) -> Result<String>
     Ok(file)
 }
 
-fn fetch(url: &str) -> Result<String> {
+pub fn fetch(url: &str) -> Result<String> {
     capture("curl", &["-fsSL", "--max-time", "20", url])
 }
 
@@ -259,7 +259,7 @@ pub fn clean(version: &str) -> Result<String> {
 }
 
 /// A stable version as numbers.
-fn parse(version: &str) -> Option<(u32, u32, u32)> {
+pub fn parse(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split('.').map(|p| p.parse().ok());
     let v = (parts.next()??, parts.next()??, parts.next()??);
     parts.next().is_none().then_some(v)

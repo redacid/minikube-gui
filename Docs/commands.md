@@ -40,6 +40,7 @@ These change nothing.
 | Command | What it does |
 |---|---|
 | `mkctl deploy` | [Creates the cluster](cluster.md#deploy) and sets up addons, storage classes, metrics and host DNS |
+| `mkctl deploy --vm-image patched` | The same with [another VM image](minikube-iso.md): `standard`, `patched`, or a file or address of your own |
 | `mkctl start` | Starts a stopped cluster |
 | `mkctl stop` | Stops the cluster |
 | `mkctl destroy` | Deletes the cluster and its data |

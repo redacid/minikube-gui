@@ -219,6 +219,7 @@ gh release edit v0.1.0 --latest
 - **Settings, Pages:** виберіть джерелом **GitHub Actions**, інакше сайт не публікуватиметься.
 - **Образ DNS:** впишіть власну адресу в `MKCTL_DNS_IMAGE`. Новий пакет GitHub робить приватним: після першого надсилання
   відкрийте його, далі **Package settings**, **Change visibility**, **Public**. Без цього релізи зупиняться.
+- **Образи VM:** впишіть свій репозиторій у `MKCTL_ISO_REPO` у `.cargo/config.toml`; там `mkctl` їх шукає.
 - **Посилання:** замініть `redacid/minikube-gui` у документації, `mkdocs.yml` і `mkdocs.uk.yml`.
 
 Секрети процесам не потрібні: вони користуються токеном, який GitHub дає кожному запуску.

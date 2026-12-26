@@ -22,6 +22,7 @@ the background, tested with the `kvm2` driver.
 - **Images both ways.** Pull from registries, copy from the local Docker, clean out what no pod uses.
 - **Names that resolve.** `app.minikube` opens in the browser, also when the cluster has several nodes.
 - **AWS storage classes at home.** `gp3` and `efs-sc` on local disks let EKS manifests run unchanged.
+- **Longhorn and KubeVirt.** One setting takes a VM image that has what they need, with its checksum verified.
 - **Any version of the tools.** Install a chosen `kubectl` or `minikube` with its checksum verified.
 
 ## Install

@@ -1,6 +1,7 @@
 //! The settings form: one description of every parameter, drawn by both the GUI and the TUI.
 use crate::config::{Config, INGRESS_DNS_KINDS};
 use crate::storage;
+use crate::vm_image;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -81,7 +82,8 @@ pub const GROUPS: &[Group] = &[
         f("gpus", "GPUs (docker driver)", "all, nvidia or amd", Text),
     ]},
     Group { title: "VM image and KVM", color: PURPLE, fields: &[
-        f("iso_url", "ISO URL", "standard minikube ISO", Iso),
+        f("vm_image", "VM image (patched: for Longhorn)", "", Choice(vm_image::KINDS)),
+        f("iso_url", "Own VM image: file or address", "https://example.test/minikube.iso", Iso),
         f("base-image", "Base image (docker, podman)", "standard kicbase image", Text),
         f("kvm-network", "KVM network", "default", Text),
         f("kvm-qemu-uri", "KVM connection URI", "qemu:///system", Text),
@@ -227,6 +229,12 @@ pub fn file_url(path: &str) -> String {
     format!("file://{escaped}")
 }
 
+/// The path in a `file://` URL.
+pub fn file_path(url: &str) -> Option<String> {
+    let path = url.strip_prefix("file://")?;
+    Some(path.replace("%3F", "?").replace("%23", "#").replace("%20", " ").replace("%25", "%"))
+}
+
 /// Adds `item` to a list with one item per line, or takes it out.
 pub fn toggle_item(list: &mut String, item: &str) {
     let mut items: Vec<&str> = list.lines().filter(|l| !l.is_empty()).collect();
@@ -324,6 +332,14 @@ impl Form {
         let cfg: Config = serde_json::from_value(json)?;
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Takes an image of the user and chooses it, or it would be ignored.
+    pub fn set_iso(&mut self, url: String) {
+        if !url.is_empty() {
+            self.values.insert("vm_image", "own".into());
+        }
+        self.values.insert("iso_url", url);
     }
 
     pub fn saved(&self, key: &str) -> &str {
@@ -425,6 +441,7 @@ mod tests {
     fn local_files_become_urls() {
         assert_eq!(file_url("/iso/minikube-amd64.iso"), "file:///iso/minikube-amd64.iso");
         assert_eq!(file_url("/мої iso/a#1?100%.iso"), "file:///мої%20iso/a%231%3F100%25.iso");
+        assert_eq!(file_path("file:///мої%20iso/a%231%3F100%25.iso").as_deref(), Some("/мої iso/a#1?100%.iso"));
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod settings;
 mod storage;
 mod tools;
 mod tui;
+mod vm_image;
 
 use anyhow::{Result, bail, anyhow};
 use clap::{Parser, Subcommand};
@@ -64,7 +65,11 @@ enum Cmd {
     /// Print the effective config
     Config,
     /// Create the cluster and set up addons, storage, metrics and DNS
-    Deploy,
+    Deploy {
+        /// "standard", "patched" for Longhorn and KubeVirt, or a file or address of your own [default: vm_image from the settings]
+        #[arg(long, value_name = "IMAGE")]
+        vm_image: Option<String>,
+    },
     /// Start a stopped cluster
     Start,
     /// Stop the cluster
@@ -191,6 +196,7 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let runner = Runner { sink: Arc::new(|line| println!("{line}")), elevate: "sudo" };
     let mut install_dir = None;
+    let mut image = None;
     let action = match cli.cmd {
         Cmd::Root(cmd) => return root::execute(cmd, &runner),
         Cmd::Tui => return tui::run(cli.config),
@@ -213,7 +219,10 @@ fn run(cli: Cli) -> Result<()> {
             let cfg = Config::load(cli.config.as_deref())?;
             return Err(Command::new("minikube").args(["-p", &cfg.profile, "ssh"]).exec().into());
         }
-        Cmd::Deploy => Action::Deploy,
+        Cmd::Deploy { vm_image } => {
+            image = vm_image;
+            Action::Deploy
+        }
         Cmd::Start => Action::Start,
         Cmd::Stop => Action::Stop,
         Cmd::Destroy => Action::Destroy,
@@ -305,6 +314,9 @@ fn run(cli: Cli) -> Result<()> {
     if let Some(dir) = install_dir {
         cfg.install_dir = dir;
         cfg.validate()?;
+    }
+    if let Some(image) = image {
+        vm_image::set(&mut cfg, &image)?;
     }
     let planned = plan::settings_of(&action).is_some();
     if planned {

@@ -91,7 +91,8 @@ provisioner = "k8s.io/minikube-hostpath"
 
 | Поле | У файлі | Типово | Що означає |
 |---|---|---|---|
-| ISO URL | `iso_url` | образ minikube | Інший образ VM. **Open file** вибирає файл на цьому комп'ютері. Дивіться [Доповнені образи VM](minikube-iso.md) |
+| VM image | `vm_image` | `standard` | `standard` — образ minikube. `patched` — [наш, для Longhorn і KubeVirt](minikube-iso.md); завантажується і перевіряється під час створення кластера. `own` — образ із наступного поля |
+| Own VM image | `iso_url` | | Файл або адреса, діє разом з `own`. **Open file** вибирає файл на цьому комп'ютері та вмикає `own` |
 | Base image | `flags.base-image` | образ minikube | Те саме для `docker` і `podman` |
 | KVM network | `flags.kvm-network` | `default` | Мережа libvirt, у якій працює VM |
 | KVM connection URI | `flags.kvm-qemu-uri` | `qemu:///system` | До якого libvirt під'єднуватися |

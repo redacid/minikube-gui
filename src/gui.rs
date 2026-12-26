@@ -391,7 +391,7 @@ impl Gui {
             // Cancelled.
             Err(TryRecvError::Disconnected) => {}
             Ok(path) => match (path.to_str(), &mut self.form) {
-                (Some(path), Ok(form)) => _ = form.values.insert("iso_url", file_url(path)),
+                (Some(path), Ok(form)) => form.set_iso(file_url(path)),
                 _ => self.message = Some(Err("The path of the chosen file is not UTF-8".into())),
             },
         }
@@ -944,6 +944,7 @@ fn setting_fields(
             _ => addon_picker(ui, field, value, changed, color, status),
         }
     }
+    let iso = form.values["iso_url"].clone();
     let mut browse = false;
     for pair in narrow.chunks(2) {
         ui.columns(2, |cols| {
@@ -953,6 +954,9 @@ fn setting_fields(
                 browse |= input(col, field, value, changed, color);
             }
         });
+    }
+    if form.values["iso_url"] != iso {
+        form.set_iso(form.values["iso_url"].clone());
     }
     browse
 }

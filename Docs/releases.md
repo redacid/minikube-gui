@@ -219,6 +219,7 @@ gh release edit v0.1.0 --latest
 - **Settings, Pages:** choose **GitHub Actions** as the source, or the site is not published.
 - **DNS image:** put your own address into `MKCTL_DNS_IMAGE`. GitHub makes a new package private: after the first push open
   it, then **Package settings**, **Change visibility**, **Public**. Releases stop without that.
+- **VM images:** put your repository into `MKCTL_ISO_REPO` in `.cargo/config.toml`, where `mkctl` looks for them.
 - **Links:** replace `redacid/minikube-gui` in the documentation, `mkdocs.yml` and `mkdocs.uk.yml`.
 
 The workflows need no secrets: they use the token GitHub gives every run.

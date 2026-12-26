@@ -342,7 +342,7 @@ ln -s $disk $dir
 /// with the other drivers every folder is.
 pub fn in_vm(cfg: &Config) -> bool {
     let driver = ops::profile_config(&cfg.profile).and_then(|p| p["Driver"].as_str().map(String::from));
-    driver.is_some_and(|d| !["docker", "podman", "none", "native", "ssh", "generic"].contains(&d.as_str()))
+    driver.is_some_and(|d| !ops::NO_VM.contains(&d.as_str()))
 }
 
 /// Selected addons whose volumes have to be moved to the disk of the VM.

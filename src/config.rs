@@ -1,4 +1,5 @@
 use crate::storage::{self, StorageClass};
+use crate::vm_image;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +21,8 @@ pub struct Config {
     pub driver: String,
     pub container_runtime: String,
     pub cni: String,
+    /// `standard`, `patched` (ours) or `own`, which is `iso_url`.
+    pub vm_image: String,
     pub iso_url: String,
     pub extra_start_args: Vec<String>,
     /// Domains the host resolves through the in-cluster ingress DNS.
@@ -51,6 +54,7 @@ impl Default for Config {
             driver: "kvm2".into(),
             container_runtime: "containerd".into(),
             cni: "flannel".into(),
+            vm_image: "standard".into(),
             iso_url: String::new(),
             extra_start_args: vec![],
             domains: vec!["minikube".into(), "local.domain".into()],
@@ -111,7 +115,11 @@ impl Config {
     }
 
     fn parse(text: &str) -> Result<Self> {
-        let cfg: Self = toml::from_str(text)?;
+        let mut cfg: Self = toml::from_str(text)?;
+        // Files written before there was a choice.
+        if !cfg.iso_url.is_empty() && !toml::from_str::<toml::Table>(text)?.contains_key("vm_image") {
+            cfg.vm_image = "own".into();
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -142,6 +150,12 @@ impl Config {
             "ingress_dns is one of {}",
             INGRESS_DNS_KINDS.join(", ")
         );
+        ensure!(
+            vm_image::KINDS.contains(&self.vm_image.as_str()),
+            "vm_image is one of {}",
+            vm_image::KINDS.join(", ")
+        );
+        ensure!(self.vm_image != "own" || !self.iso_url.is_empty(), "choose a file or an address for your own VM image");
         // It becomes a part of an address.
         ensure!(
             self.metrics_server == "latest" || crate::tools::clean(&self.metrics_server).is_ok(),
@@ -173,9 +187,17 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_and_unknown_values() {
-        for bad in ["domains = ['../../etc/x']", "domains = ['a b']", "profile = '--all'", "ingress_dns = 'x'", "metrics_server = '../x'", "profle = 'x'"] {
+        for bad in ["domains = ['../../etc/x']", "domains = ['a b']", "profile = '--all'", "ingress_dns = 'x'", "vm_image = 'x'", "vm_image = 'own'", "metrics_server = '../x'", "profle = 'x'"] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_iso_from_older_settings_stays_in_use() {
+        let kind = |text| Config::parse(text).unwrap().vm_image;
+        assert_eq!(kind("iso_url = 'file:///a.iso'"), "own");
+        assert_eq!(kind("vm_image = 'patched'\niso_url = 'file:///a.iso'"), "patched");
+        assert_eq!(kind("iso_url = ''"), "standard");
     }
 
     #[test]

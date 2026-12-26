@@ -768,6 +768,10 @@ impl Settings {
                         Kind::List => text.split(';').map(str::trim).collect::<Vec<_>>().join("\n"),
                         _ => text.trim().to_string(),
                     };
+                    if field.kind == Kind::Iso {
+                        let url = value.clone();
+                        form.set_iso(url);
+                    }
                     self.editing = None;
                 }
                 KeyCode::Esc => self.editing = None,
@@ -1189,6 +1193,7 @@ mod tests {
         edit("memory", &[KeyCode::Enter, KeyCode::Char('x'), KeyCode::Esc]);
         edit("ha", &[KeyCode::Char(' ')]);
         edit("driver", &[KeyCode::Right]);
+        edit("iso_url", &[KeyCode::Enter, KeyCode::Char('x'), KeyCode::Enter]);
         let mut list = vec![KeyCode::Enter];
         list.extend("a=1; b=2,3".chars().map(KeyCode::Char));
         list.push(KeyCode::Enter);
@@ -1200,6 +1205,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(app.settings.message.starts_with("Saved"), "{}", app.settings.message);
         assert_eq!((cfg.cpus, cfg.memory.as_str(), cfg.driver.as_str()), (6, "16G", "qemu2"));
+        assert_eq!((cfg.vm_image.as_str(), cfg.iso_url.as_str()), ("own", "x"));
         assert_eq!(cfg.flags["ha"], true);
         assert_eq!(cfg.flags["extra-config"], serde_json::json!(["a=1", "b=2,3"]));
         app.on_key(KeyCode::Tab);

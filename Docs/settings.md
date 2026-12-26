@@ -85,7 +85,8 @@ In the tables below `flags.nodes` means the key `nodes` in the section `[flags]`
 
 | Setting | In the file | Default | Meaning |
 |---|---|---|---|
-| ISO URL | `iso_url` | image of minikube | Another VM image. **Open file** picks one on this computer. See [Patched VM images](minikube-iso.md) |
+| VM image | `vm_image` | `standard` | `standard` is the one of minikube. `patched` is [ours for Longhorn and KubeVirt](minikube-iso.md), downloaded and verified at deploy. `own` is the next setting |
+| Own VM image | `iso_url` | | A file or address, used with `own`. **Open file** picks a file on this computer and chooses `own` |
 | Base image | `flags.base-image` | image of minikube | The same for `docker` and `podman` |
 | KVM network | `flags.kvm-network` | `default` | libvirt network of the VM |
 | KVM connection URI | `flags.kvm-qemu-uri` | `qemu:///system` | Which libvirt to use |

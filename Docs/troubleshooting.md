@@ -70,7 +70,7 @@ program that failed; the commands `mkctl` runs are in it too, on lines that begi
 | `*.rawdisk.bak` in `~/.minikube/machines` | Copy made before growing the disk | Delete it |
 
 `mkctl` has no service in the background and sends no data about you. It downloads only what you ask for: `kubectl`,
-`minikube` and lists of their versions, and metrics-server. minikube downloads its own images.
+`minikube` and lists of their versions, metrics-server, and the patched VM image if you choose it. minikube downloads its own images.
 
 ## Report a problem
 

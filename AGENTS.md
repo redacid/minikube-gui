@@ -52,12 +52,13 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/root.rs` | Steps that need root |
 | `src/storage.rs` | Storage classes: editable fields, templates, validation, applying |
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
+| `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
 | `packaging/` | deb script, rpm spec, menu entry |
 | `Docs/`, `Docs/uk/` | Documentation in English and Ukrainian, with the same file names. A test checks that both name every setting and command |
 | `mkdocs.yml`, `mkdocs.uk.yml`, `packaging/site/` | The site, one build for each language: theme, landing page, and `pages.py`, which makes pages from sections of README.md and README.uk.md. Renaming a section there means changing `pages.py` |
 | `CHANGELOG.md`, `packaging/changelog.sh` | Release notes, written from commit subjects by `make release` |
-| `.cargo/config.toml` | Build settings: the image of the patched DNS |
+| `.cargo/config.toml` | Build settings: the image of the patched DNS, the repository with the VM images |
 | `.github/workflows/` | CI, the DNS image, release on a `v*` tag, GitHub Pages. They only call `make` targets |
 | `minikube-iso/` | Patched VM images: `versions` to build, `features` added to each, `build.sh`, `test.sh`. A build takes hours |
 | `build-ingress-dns/` | Source, tests and Dockerfile of the patched DNS image. `make dns-image-test` needs Docker |
@@ -98,6 +99,8 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
   2200 MB for the first added node. `nodes::add` writes the wanted size before and restores the rest after, also when
   adding fails.
 - After that, the memory in the profile may not be that of the primary VM. Use `ops::primary_size`.
+- Every `minikube start` without `--iso-url` writes the standard image into the profile, and new nodes start from what is there.
+  The image a VM really has is in its machine file. `ops::start` and `nodes::add` take it from `vm_image::of_cluster`.
 - `minikube status -o json` prints `null` for the whole cluster if one node is broken, an object for one node and an array
   for several. `ops::vm_status` handles all of these.
 - `minikube node delete` fails for a node that never joined Kubernetes. `nodes::remove` registers it first.

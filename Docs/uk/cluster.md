@@ -37,6 +37,7 @@ Profile     minikube
 Host        Running
 API server  Running
 Driver      kvm2, CNI flannel
+VM image    minikube-v1.38.0-amd64.iso
 API address https://192.168.39.198:8443
 Kubernetes  1.37.3
 Runtime     containerd

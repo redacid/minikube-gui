@@ -6,6 +6,7 @@ use crate::ingress_dns;
 use crate::nodes::{self, NewNodes, Node};
 use crate::run::{Runner, capture};
 use crate::storage;
+use crate::vm_image;
 use crate::tools::{self, Tool};
 use crate::settings::{BLUE, CYAN, ORANGE, RED, Rgb, YELLOW};
 use anyhow::{Context, Result, ensure};
@@ -44,6 +45,9 @@ pub enum Action {
     ImageLoadArchive(PathBuf),
     ImageRemove(Vec<Image>),
 }
+
+/// Drivers that do not start VMs of minikube.
+pub const NO_VM: [&str; 6] = ["docker", "podman", "none", "native", "ssh", "generic"];
 
 /// Managed by mkctl itself: `ingress` is always on, `ingress-dns` follows its own setting.
 const OWN_ADDONS: [&str; 2] = ["ingress", "ingress-dns"];
@@ -122,7 +126,7 @@ pub fn execute(action: Action, cfg: &Config, r: &Runner) -> Result<()> {
         Action::Deploy => deploy(cfg, r),
         Action::Start => {
             ensure!(profile_config(p).is_some(), "profile {p:?} does not exist: deploy it first");
-            r.run("minikube", &["start", "-p", p])
+            start(p, r)
         }
         Action::Stop => r.run("minikube", &["stop", "-p", p]),
         Action::Destroy => r.run("minikube", &["delete", "-p", p]),
@@ -166,7 +170,7 @@ pub fn apply(cfg: &Config, r: &Runner, manifest: &str) -> Result<()> {
     kubectl(cfg, r, &["apply", "-f", "-"], Some(manifest))
 }
 
-fn start_args(cfg: &Config) -> Vec<String> {
+fn start_args(cfg: &Config, iso_url: &str) -> Vec<String> {
     let mut args = vec!["start".to_string()];
     for (name, value) in [
         ("profile", cfg.profile.clone()),
@@ -177,7 +181,7 @@ fn start_args(cfg: &Config) -> Vec<String> {
         ("driver", cfg.driver.clone()),
         ("container-runtime", cfg.container_runtime.clone()),
         ("cni", cfg.cni.clone()),
-        ("iso-url", cfg.iso_url.clone()),
+        ("iso-url", iso_url.to_string()),
     ] {
         if !value.is_empty() {
             args.push(format!("--{name}={value}"));
@@ -194,6 +198,14 @@ fn start_args(cfg: &Config) -> Vec<String> {
     args
 }
 
+/// Starts an existing cluster. Without an image minikube would write its own into the profile, and download it.
+fn start(p: &str, r: &Runner) -> Result<()> {
+    let profile = profile_config(p).unwrap_or_default();
+    let image = vm_image::of_cluster(&machine(p), &profile).ok().filter(|i| !i.is_empty());
+    let image = image.map(|i| format!("--iso-url={i}"));
+    r.run("minikube", &["start", "-p", p].into_iter().chain(image.as_deref()).collect::<Vec<_>>())
+}
+
 fn deploy(cfg: &Config, r: &Runner) -> Result<()> {
     // `minikube start` with other settings would reconfigure an existing cluster in place.
     ensure!(
@@ -202,7 +214,8 @@ fn deploy(cfg: &Config, r: &Runner) -> Result<()> {
          (addons, storage classes, metrics-server, DNS)",
         cfg.profile
     );
-    r.run("minikube", &start_args(cfg))?;
+    let iso_url = vm_image::prepare(cfg, r)?;
+    r.run("minikube", &start_args(cfg, &iso_url))?;
     for step in [Action::Addons, Action::StorageClasses, Action::MetricsServer, Action::DnsSetup] {
         r.log(format!("== {}", step.title()));
         execute(step, cfg, r)?;
@@ -342,11 +355,11 @@ fn disk_extend(cfg: &Config, r: &Runner, size_gb: u64, backup: bool) -> Result<(
     }
     root_helper(r, &args)?;
     update_profile(p, |v| v["DiskSize"] = (size_gb * 1024).into())?;
-    r.run("minikube", &["start", "-p", p])?;
+    start(p, r)?;
     r.run("minikube", &["-p", p, "ssh", "--", "df", "-h", "/mnt/vda1"])
 }
 
-fn minikube_home() -> PathBuf {
+pub fn minikube_home() -> PathBuf {
     let base = std::env::var_os("MINIKUBE_HOME").map(PathBuf::from).or_else(std::env::home_dir).unwrap_or_default();
     if base.ends_with(".minikube") { base } else { base.join(".minikube") }
 }
@@ -369,12 +382,16 @@ pub fn update_profile(profile: &str, change: impl FnOnce(&mut Value)) -> Result<
     std::fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))
 }
 
+/// What minikube keeps about one VM, or nothing.
+pub fn machine(name: &str) -> Value {
+    let path = minikube_home().join(format!("machines/{name}/config.json"));
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
 /// CPUs and memory of the primary VM. The profile alone can be wrong: `minikube node add`
 /// overwrites the memory there.
 pub fn primary_size(name: &str, profile: &Value) -> (Value, Value) {
-    let path = minikube_home().join(format!("machines/{name}/config.json"));
-    let machine: Value =
-        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let machine = machine(name);
     let pick = |vm: &Value, own: &Value| if vm.as_u64().is_some_and(|n| n > 0) { vm.clone() } else { own.clone() };
     (pick(&machine["Driver"]["CPU"], &profile["CPUs"]), pick(&machine["Driver"]["Memory"], &profile["Memory"]))
 }
@@ -472,6 +489,10 @@ fn describe(cfg: &Config, profile: &Value, dns_dir: &Path, s: &mut Status) {
     }
     let field = |v: &Value| v.as_str().unwrap_or("?").to_string();
     s.rows.push(("Driver", format!("{}, CNI {}", field(&profile["Driver"]), field(&k8s["CNI"]))));
+    let image = vm_image::name(&machine(&cfg.profile), profile);
+    if !image.is_empty() {
+        s.rows.push(("VM image", image));
+    }
     if let Some(ip) = ips.first() {
         s.rows.push(("API address", format!("https://{ip}:{}", nodes[0]["Port"].as_u64().unwrap_or(8443))));
     }
@@ -525,12 +546,11 @@ mod tests {
     #[test]
     fn start_args_follow_config() {
         let mut cfg = Config::default();
-        assert!(!start_args(&cfg).iter().any(|a| a.starts_with("--iso-url")));
-        cfg.iso_url = "file:///x.iso".into();
+        assert!(!start_args(&cfg, "").iter().any(|a| a.starts_with("--iso-url")));
         cfg.flags.insert("extra-config".into(), json!(["a=1,2", "b=3"]));
         cfg.flags.insert("preload".into(), false.into());
         cfg.extra_start_args = vec!["--nodes=2".into()];
-        let args = start_args(&cfg);
+        let args = start_args(&cfg, "file:///x.iso");
         assert!(args.contains(&"--container-runtime=containerd".to_string()));
         assert!(args.contains(&"--disk-size=30g".to_string()));
         let tail = ["--iso-url=file:///x.iso", "--extra-config=a=1,2", "--extra-config=b=3", "--preload=false", "--nodes=2"];

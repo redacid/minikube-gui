@@ -5,6 +5,7 @@ use crate::info::quantity;
 use crate::ingress_dns;
 use crate::ops;
 use crate::run::{Runner, capture};
+use crate::vm_image;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -200,6 +201,7 @@ pub fn add(cfg: &Config, r: &Runner, new: NewNodes) -> Result<()> {
     let p = cfg.profile.as_str();
     let before = ops::profile_config(p).with_context(|| format!("profile {p:?} does not exist"))?;
     let (cpus, memory) = ops::primary_size(p, &before);
+    let image = vm_image::of_cluster(&ops::machine(p), &before)?;
     // Set, this variable keeps minikube from replacing the size with its own default.
     let env = format!("MINIKUBE_MEMORY={}", new.memory_mb);
     let role = format!("--control-plane={}", new.control_plane);
@@ -207,6 +209,9 @@ pub fn add(cfg: &Config, r: &Runner, new: NewNodes) -> Result<()> {
         ops::update_profile(p, |v| {
             v["CPUs"] = new.cpus.into();
             v["Memory"] = new.memory_mb.into();
+            if !image.is_empty() {
+                v["MinikubeISO"] = image.clone().into();
+            }
         })?;
         let added = r.run("env", &[&env, "minikube", "-p", p, "node", "add", &role]);
         let restored = ops::update_profile(p, |v| {

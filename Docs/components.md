@@ -93,7 +93,8 @@ addon, run **Apply addons**, then switch on **Default class** for yours and run 
 
 ### Longhorn
 
-Longhorn needs programs the standard VM image does not have. Use a [patched image](minikube-iso.md).
+Longhorn needs programs the standard VM image does not have. Choose the [patched one](minikube-iso.md) before you
+deploy.
 
 ## metrics-server
 
