@@ -8,7 +8,7 @@
 2. [Addons](components.md#addons), including the ingress controller and the DNS server.
 3. [Storage classes](components.md#storage-classes), and [Longhorn](components.md#longhorn) if you switched it on in the settings.
 4. [metrics-server](components.md#metrics-server), for the CPU and memory figures.
-5. [Host DNS](dns.md), so that your domains open on this computer. This is the step that needs your password.
+5. [Host DNS](dns.md), so that your domains open on this computer. This is the step that may ask for your password.
 
 Deploy only creates. If a cluster with this profile name exists, it stops without touching it, because `minikube start` with
 other settings would change the existing cluster in place.

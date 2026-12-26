@@ -77,6 +77,12 @@ Nothing runs until you confirm.
 
 ![The gp3 class with its fields open](Docs/images/storage.png)
 
+### An assistant that asks first
+
+It looks into the cluster by itself. Every change waits for **Run**, with the full command and manifest.
+
+![The assistant shows a manifest and waits for a decision](Docs/images/assistant.png)
+
 ### The same in a terminal
 
 ![The text interface](Docs/images/tui.png)
@@ -88,7 +94,7 @@ Nothing runs until you confirm.
 
 ![Addons to tick before applying](Docs/images/addons.png)
 
-![Installed versions of kubectl and minikube](Docs/images/tools.png)
+![Installed versions of the tools and of mkctl](Docs/images/tools.png)
 
 ![Cluster settings in tabs](Docs/images/settings.png)
 

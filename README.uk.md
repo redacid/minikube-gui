@@ -78,6 +78,12 @@ mkctl status
 
 ![Клас gp3 з відкритими полями](Docs/images/storage.png)
 
+### Асистент, який спершу питає
+
+Він сам дивиться в кластер. Кожна зміна чекає на **Run**: видно всю команду й маніфест.
+
+![Асистент показує маніфест і чекає на рішення](Docs/images/assistant.png)
+
 ### Те саме в терміналі
 
 ![Текстовий інтерфейс](Docs/images/tui.png)
@@ -89,7 +95,7 @@ mkctl status
 
 ![Розширення, які можна позначити перед застосуванням](Docs/images/addons.png)
 
-![Встановлені версії kubectl і minikube](Docs/images/tools.png)
+![Встановлені версії інструментів і самого mkctl](Docs/images/tools.png)
 
 ![Налаштування кластера на вкладках](Docs/images/settings.png)
 

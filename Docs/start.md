@@ -54,7 +54,7 @@ Then install `kubectl` and `minikube`, if you do not have them:
 mkctl install
 ```
 
-They go to `/usr/local/bin`, which asks for your password. [Tools](tools.md) tells how to choose the
+They go to `/usr/local/bin`, which [may ask for your password](interfaces.md#passwords). [Tools](tools.md) tells how to choose the
 versions and the folder.
 
 ## The first cluster
@@ -77,7 +77,7 @@ versions and the folder.
 mkctl deploy
 ```
 
-After the VM is up you are asked for your password. It is for the last step, [host DNS](dns.md).
+After the VM is up you may be asked for [your password](interfaces.md#passwords). It is for the last step, [host DNS](dns.md).
 
 The first time this takes several minutes, because minikube downloads the VM image and Kubernetes. If a step fails, see
 [When a deploy stops halfway](cluster.md#when-a-deploy-stops-halfway).

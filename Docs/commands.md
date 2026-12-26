@@ -123,8 +123,8 @@ name programs, only those are installed. [What they are for](tools.md).
 
 ## In a script
 
-A cluster for a test run, without host DNS and without questions. `deploy` always sets up host DNS and needs a password for
-it, so this takes the steps one by one:
+A cluster for a test run, without host DNS and without questions. `deploy` always sets up host DNS and needs root
+rights for it, so this takes the steps one by one:
 
 ```sh
 set -e

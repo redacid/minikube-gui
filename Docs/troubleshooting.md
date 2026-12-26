@@ -54,9 +54,19 @@ program that failed; the commands `mkctl` runs are in it too, on lines that begi
 |---|---|
 | "Cannot read the config" | The message names the line. Fix the file, or move it away to start with the defaults |
 | The window does not open | Use `mkctl tui`. Over SSH there is usually no display |
-| No password dialog appears | The desktop has no polkit agent. Run the step in a terminal, such as `mkctl dns setup` |
+| No password dialog appears | If `sudo` works without a password, none is needed. Otherwise the desktop has no polkit agent. Run the step in a terminal, such as `mkctl dns setup` |
 | A new `kubectl` is not used | `mkctl install --list` shows which copy comes first |
 | Deleting an addon by hand does not last | `mkctl addons` makes the cluster match the settings. Change it there |
+
+## Assistant
+
+| Symptom | What to do |
+|---|---|
+| "claude is not installed" or "codex is not installed" | Install it and sign in, or choose [another model](assistant.md#choose-a-model). A program started from the menu can have another `PATH` than your terminal |
+| "the API answered with the error 401" | Check **Key of the API** on the **Assistant** tab, and that **Address of the API** belongs to the same provider |
+| "the model did not answer in the agreed form" | Try again. If it happens often, the model is too small: choose a larger one |
+| "the conversation is too long" | Press **New conversation**, or `F2` in the text interface |
+| A command "is not allowed" | [Some commands never run](assistant.md#what-it-may-do). Run it yourself in a terminal |
 
 ## What mkctl changes on your computer
 
@@ -66,12 +76,16 @@ program that failed; the commands `mkctl` runs are in it too, on lines that begi
 | `~/.minikube`, `~/.kube/config` | Files of minikube: VMs, images, access | `mkctl destroy` removes the cluster from both |
 | Virtual machines in libvirt | One for each node, named after the profile | `mkctl destroy` |
 | `/etc/NetworkManager`, `/etc/resolv.conf`, `systemd-resolved` | [Host DNS](dns.md#what-changes-on-this-computer) | `mkctl dns restore` |
-| `/usr/local/bin/kubectl`, `/usr/local/bin/minikube` | Installed by `mkctl install` | Delete them |
+| `kubectl`, `minikube`, `helm`, `k9s`, `virtctl` in `/usr/local/bin` or the folder you chose | Installed by `mkctl install` | Delete them |
 | `sa-token.txt` | Created by `mkctl token` | Delete the file and [the account](cluster.md#token-for-other-programs) |
 | `*.rawdisk.bak` in `~/.minikube/machines` | Copy made before growing the disk | Delete it |
 
-`mkctl` has no service in the background and sends no data about you. It downloads only what you ask for: `kubectl`,
-`minikube` and lists of their versions, metrics-server, and the patched VM image if you choose it. minikube downloads its own images.
+`mkctl` has no service in the background and collects no data about you. It downloads what you ask for, such as tools and their
+lists of versions, metrics-server, Longhorn or the patched VM image. While the window or the text interface is open, it asks GitHub
+every hour for a new version of itself, unless you [switch that off](settings.md#application). minikube downloads its own images.
+
+Only the assistant sends out what you write and what is in the cluster, and only when you use it:
+[What leaves your computer](assistant.md#what-leaves-your-computer).
 
 ## Report a problem
 
