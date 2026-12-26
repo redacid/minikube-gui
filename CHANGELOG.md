@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 - 2026-12-26
+
+### Added
+
+- Add a choice of the VM image: standard, patched for Longhorn and KubeVirt, or your own
+- Add installing Longhorn with your own settings, separately or together with a new cluster
+- Add a logo and colored icons on all buttons
+- Add updating mkctl itself: it looks for a new version at the start and every hour, or when you ask
+
+### Fixed
+
+- Fix the images page when the cluster is not running: it says so and still lists the images of this computer
+
 ## 0.1.1 - 2026-12-25
 
 ### Added
