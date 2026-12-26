@@ -10,7 +10,7 @@ pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 #[derive(Clone)]
 pub struct Runner {
     pub sink: Sink,
-    /// `sudo` in a terminal, `pkexec` where there is no terminal to type a password into.
+    /// `sudo` in a terminal, `pkexec` where there is no terminal to type a password into. See `run_root`.
     pub elevate: &'static str,
 }
 
@@ -24,9 +24,11 @@ impl Runner {
     }
 
     pub fn run_root<S: AsRef<OsStr>>(&self, program: &str, args: &[S]) -> Result<()> {
-        let mut all = vec![OsStr::new(program)];
+        // `pkexec` has rules of its own and asks also those whom sudo lets in without a password.
+        let (elevate, option) = elevation(self.elevate, || capture("sudo", &["-n", "true"]).is_ok());
+        let mut all: Vec<&OsStr> = option.into_iter().chain([program]).map(OsStr::new).collect();
         all.extend(args.iter().map(AsRef::as_ref));
-        self.run(self.elevate, &all)
+        self.run(elevate, &all)
     }
 
     pub fn run_with_input<S: AsRef<OsStr>>(&self, program: &str, args: &[S], input: Option<&str>) -> Result<()> {
@@ -68,6 +70,11 @@ impl Runner {
     }
 }
 
+/// The program that gives root rights, and its option.
+fn elevation(wanted: &'static str, sudo_is_free: impl Fn() -> bool) -> (&'static str, Option<&'static str>) {
+    if wanted == "pkexec" && sudo_is_free() { ("sudo", Some("-n")) } else { (wanted, None) }
+}
+
 /// Quietly runs a command and returns its stdout.
 pub fn capture<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String> {
     let out = Command::new(program)
@@ -85,6 +92,13 @@ pub fn capture<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<String> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn no_password_dialog_when_sudo_needs_none() {
+        assert_eq!(elevation("pkexec", || true), ("sudo", Some("-n")));
+        assert_eq!(elevation("pkexec", || false), ("pkexec", None));
+        assert_eq!(elevation("sudo", || true), ("sudo", None));
+    }
 
     #[test]
     fn streams_output_and_reports_failure() {

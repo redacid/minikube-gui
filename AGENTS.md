@@ -78,7 +78,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - **Setting for `minikube start`:** only a line in `settings::GROUPS`. A key that is not a field of `Config` is stored in
   `flags` and passed as `--key=value`. Check the name in `minikube start --help`.
 - **Other setting:** a field in `Config` with its default and validation, and a line in `GROUPS`.
-- **Root step:** a variant of `RootCmd`, called through `ops::root_helper`. Validate its arguments again in `root.rs`.
+- **Root step:** a variant of `RootCmd`, called through `ops::root_helper`. `Runner::run_root` asks for no password if `sudo` needs none. Validate its arguments again in `root.rs`.
 
 ## Rules
 

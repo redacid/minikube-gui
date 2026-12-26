@@ -24,9 +24,9 @@ impl SearchDir {
     pub fn note(&self) -> String {
         let system = ["/usr/bin", "/usr/sbin", "/bin", "/sbin"].iter().any(|d| Path::new(d) == self.path);
         let mut notes = vec![match self.own {
-            true => "only for you, no password",
-            false if system => "managed by system packages, asks for a password",
-            false => "asks for a password",
+            true => "only for you",
+            false if system => "managed by system packages, needs administrator rights",
+            false => "needs administrator rights",
         }
         .to_string()];
         if !self.tools.is_empty() {
@@ -417,7 +417,7 @@ pub mod tests {
         assert!(dir_warnings(&dirs, "/a").is_empty() && dir_warnings(&dirs, "/b").is_empty());
         assert_eq!(dir_warnings(&dirs, "/c"), ["kubectl from /b is found first and stays in use"]);
         assert!(dir_warnings(&dirs, "/d")[0].contains("add it to PATH"));
-        assert_eq!(dirs[2].note(), "asks for a password, has kubectl, minikube, helm, k9s, virtctl");
+        assert_eq!(dirs[2].note(), "needs administrator rights, has kubectl, minikube, helm, k9s, virtctl");
     }
 
     #[test]

@@ -37,13 +37,13 @@ Older versions can be installed the same way, so going back is no problem.
 ## Which copy is used
 
 If there are several copies, the system uses the first one it finds in the folders of `PATH`. The **Application** tab of the
-settings and `mkctl install --list` show these folders in order, which copies they have and which need a password.
+settings and `mkctl install --list` show these folders in order, which copies they have and which need administrator rights.
 
 The setting **Install tools into** chooses where new versions go:
 
 | Folder | Good to know |
 |---|---|
-| `/usr/local/bin`, the default | For all users of this computer. Asks for a password |
+| `/usr/local/bin`, the default | For all users of this computer. Needs administrator rights |
 | `~/.local/bin` | Only for you, no password. It has to be in `PATH` |
 
 `mkctl` warns if the folder is not in `PATH` or if a copy in an earlier folder would stay in use. Then choose that earlier

@@ -153,7 +153,7 @@ pub fn plan(action: &Action, cfg: &Config, facts: &Facts) -> Plan {
         Action::DnsSetup => {
             let ip = if facts.dns_ip.is_empty() { "its address" } else { &facts.dns_ip };
             step("Wait until the DNS pod in the cluster is ready, up to 3 minutes".into());
-            step("Ask for the administrator password".into());
+            step("Ask for the administrator password, unless sudo works without one".into());
             for d in &cfg.domains {
                 step(format!("Send names under .{d} to {ip}: {}/{d}.conf", ops::DNSMASQ_DIR));
             }
@@ -170,7 +170,7 @@ pub fn plan(action: &Action, cfg: &Config, facts: &Facts) -> Plan {
             }
         }
         Action::DnsRestore => {
-            step("Ask for the administrator password".into());
+            step("Ask for the administrator password, unless sudo works without one".into());
             let files: Vec<_> = cfg.domains.iter().map(|d| format!("{}/{d}.conf", ops::DNSMASQ_DIR)).collect();
             step(format!("Delete {}", files.into_iter().chain([NM_CONF.to_string()]).collect::<Vec<_>>().join(", ")));
             step("Switch on systemd-resolved".into());
@@ -202,7 +202,7 @@ pub fn plan(action: &Action, cfg: &Config, facts: &Facts) -> Plan {
             let size = size_gb.unwrap_or(cfg.disk_gb);
             let now = facts.disk as f64 / (1u64 << 30) as f64;
             step(format!("Stop \"{p}\""));
-            step("Ask for the administrator password".into());
+            step("Ask for the administrator password, unless sudo works without one".into());
             if *backup {
                 step("Copy the disk to a .bak file next to it".into());
                 warn(format!("The copy can take up to {now:.0} GiB and is not deleted afterwards"));

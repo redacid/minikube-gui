@@ -88,7 +88,7 @@ pub fn steps(release: &Release, package: Package) -> Vec<String> {
     let exe = exe().unwrap_or_default();
     let mut steps = vec![format!("Download {file} from GitHub and check its SHA-256")];
     if package != Package::File || !exe.parent().is_some_and(is_own) {
-        steps.push("Ask for the administrator password".into());
+        steps.push("Ask for the administrator password, unless sudo works without one".into());
     }
     steps.push(match package {
         Package::File => format!("Replace {}", short(&exe)),

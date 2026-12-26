@@ -134,4 +134,4 @@ mkctl -y -c ci.toml addons
 
 `mkctl` does not run as root. A few steps need it: host DNS, growing the disk, and installing programs into a system folder.
 Those ask for your password through `sudo` in a terminal, and through a system dialog in the window and the text interface.
-Each of them asks once. On a server without that dialog, run these steps as commands.
+Each of them asks once. If `sudo` works for you without a password, nothing asks. On a server without that dialog, run these steps as commands.
