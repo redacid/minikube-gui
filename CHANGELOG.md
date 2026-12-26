@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 - 2026-12-26
+
+### Added
+
+- Add helm, k9s and virtctl to the tools: any version, with its checksum verified
+
+### Changed
+
+- Change the settings: Kubernetes is chosen from published versions, and the VM image that will be used is named
+
 ## 0.2.0 - 2026-12-26
 
 ### Added
