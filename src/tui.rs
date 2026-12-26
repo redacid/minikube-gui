@@ -6,7 +6,7 @@ use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
 use crate::settings::{Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
 use crate::storage::{self, FIELDS, TEMPLATES};
-use crate::tools::{self, ToolInfo};
+use crate::tools::{self, TOOLS, ToolInfo};
 use crate::update;
 use std::collections::HashSet;
 use anyhow::Result;
@@ -512,7 +512,10 @@ impl Tui {
         let last = versions.len().saturating_sub(1);
         match key {
             KeyCode::Esc | KeyCode::Char('q') => self.tools = None,
-            KeyCode::Tab | KeyCode::Left | KeyCode::Right => *page = ToolPage { tool: 1 - page.tool, ..Default::default() },
+            KeyCode::Tab | KeyCode::Left | KeyCode::Right => {
+                let step = if key == KeyCode::Left { TOOLS.len() - 1 } else { 1 };
+                *page = ToolPage { tool: (page.tool + step) % TOOLS.len(), ..Default::default() };
+            }
             KeyCode::Down => page.row = (page.row + 1).min(last),
             KeyCode::Up => page.row = page.row.saturating_sub(1),
             KeyCode::PageDown => page.row = (page.row + 10).min(last),
@@ -544,6 +547,7 @@ impl Tui {
             (Some(Err(e)), _) => top.push(Line::from(e.clone()).red()),
             (_, None) => top.push("Loading...".into()),
             (_, Some(info)) => {
+                top.push(Line::from(info.tool.about()).dim());
                 for (path, version) in &info.copies {
                     top.push(Line::from(vec![format!("{version:<12}").bold(), tools::short(path).dim()]));
                 }
@@ -565,11 +569,12 @@ impl Tui {
         let [head, body, footer] =
             Layout::vertical([Constraint::Length(top.len() as u16 + 2), Constraint::Fill(1), Constraint::Length(1)])
                 .areas(f.area());
-        let title = [" [kubectl]  minikube ", " kubectl  [minikube] "][page.tool];
-        f.render_widget(Paragraph::new(top).block(block(title)), head);
+        let names = TOOLS.iter().enumerate().map(|(i, t)| if i == page.tool { format!("[{}]", t.name()) } else { t.name().into() });
+        let title = format!(" {} ", names.collect::<Vec<_>>().join("  "));
+        f.render_widget(Paragraph::new(top).block(block("").title(title.bold())), head);
         let list = List::new(items).block(block(" Versions ")).highlight_style(Style::new().reversed());
         f.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(page.row)));
-        let hint = format!(" Version: {}█   Up/Down select  Enter install  Tab kubectl/minikube  Esc back", page.typed);
+        let hint = format!(" Version: {}█   Up/Down select  Enter install  Tab next tool  Esc back", page.typed);
         f.render_widget(Line::from(hint).dim(), footer);
     }
 
@@ -1196,7 +1201,7 @@ mod tests {
 
     #[test]
     fn a_version_is_found_by_typing() {
-        use crate::tools::{TOOLS, tests::sample};
+        use crate::tools::tests::sample;
         let mut app = Tui::new(Session::new(None));
         app.tools = Some(ToolPage::default());
         app.session.tools = Some(Ok(TOOLS.map(sample).into()));
@@ -1204,8 +1209,10 @@ mod tests {
         "1.35".chars().for_each(|c| _ = app.on_key(KeyCode::Char(c)));
         let text = screen(&mut app);
         assert!(text.contains("[minikube]") && text.contains("1.35.1") && !text.contains("1.38.0"));
-        app.on_key(KeyCode::Tab);
+        app.on_key(KeyCode::Left);
         assert!(screen(&mut app).contains("1.37.3  installed"));
+        app.on_key(KeyCode::Left);
+        assert!(screen(&mut app).contains("[virtctl]"));
         app.on_key(KeyCode::Esc);
         assert!(app.tools.is_none());
     }

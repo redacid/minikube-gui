@@ -22,7 +22,7 @@ nav:
       - Cluster and nodes: cluster.md
       - Addons, storage, images: components.md
       - Host DNS: dns.md
-      - kubectl and minikube: tools.md
+      - Tools: tools.md
       - Patched VM images: minikube-iso.md
   - Reference:
       - Settings: settings.md

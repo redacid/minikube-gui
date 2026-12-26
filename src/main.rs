@@ -59,7 +59,7 @@ enum Cmd {
         /// Start on the nodes page
         #[arg(long, conflicts_with_all = ["settings", "images"])]
         nodes: bool,
-        /// Start on the page with kubectl and minikube versions
+        /// Start on the page with versions of kubectl, minikube, helm and others
         #[arg(long, conflicts_with_all = ["settings", "images", "nodes"])]
         tools: bool,
     },
@@ -123,7 +123,7 @@ enum Cmd {
     },
     /// Show the Kubernetes versions to choose from and the VM image a new cluster gets
     Versions,
-    /// Install kubectl and minikube, both unless one is named
+    /// Install kubectl, minikube, helm, k9s or virtctl; the first two if none is named
     Install {
         /// Version such as 1.37.3, or "latest" [default: the cluster version from the settings]
         #[arg(long, value_name = "VERSION")]
@@ -131,11 +131,20 @@ enum Cmd {
         /// Version such as 1.38.1, or "latest" [default: latest]
         #[arg(long, value_name = "VERSION")]
         minikube: Option<String>,
+        /// Version such as 4.3.3, or "latest"
+        #[arg(long, value_name = "VERSION")]
+        helm: Option<String>,
+        /// Version such as 0.60.0, or "latest"
+        #[arg(long, value_name = "VERSION")]
+        k9s: Option<String>,
+        /// Version such as 1.10.0, or "latest"; take the one of your KubeVirt
+        #[arg(long, value_name = "VERSION")]
+        virtctl: Option<String>,
         /// Folder to install into [default: install_dir from the settings]
         #[arg(long)]
         dir: Option<String>,
         /// Only show the installed copies and the versions to choose from
-        #[arg(long, conflicts_with_all = ["kubectl", "minikube"])]
+        #[arg(long, conflicts_with_all = ["kubectl", "minikube", "helm", "k9s", "virtctl"])]
         list: bool,
     },
     /// Install the newest version of mkctl itself
@@ -314,11 +323,6 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::DiskExtend { size_gb, no_backup } => Action::DiskExtend { size_gb, backup: !no_backup },
         Cmd::Versions => return print_versions(&Config::load(cli.config.as_deref())?),
         Cmd::Install { list: true, .. } => return print_tools(&Config::load(cli.config.as_deref())?),
-        Cmd::Install { kubectl: None, minikube: None, dir, .. } => {
-            install_dir = dir;
-            let cluster = Config::load(cli.config.as_deref())?.kubernetes_version;
-            Action::InstallTools(vec![(Tool::Kubectl, cluster), (Tool::Minikube, "latest".into())])
-        }
         Cmd::Update { check } => {
             let Some(new) = update::check()? else {
                 println!("mkctl {} is the newest version", update::CURRENT);
@@ -330,10 +334,15 @@ fn run(cli: Cli) -> Result<()> {
             }
             Action::Update(new)
         }
-        Cmd::Install { kubectl, minikube, dir, .. } => {
+        Cmd::Install { kubectl, minikube, helm, k9s, virtctl, dir, .. } => {
             install_dir = dir;
-            let kubectl = kubectl.map(|v| (Tool::Kubectl, v));
-            Action::InstallTools(kubectl.into_iter().chain(minikube.map(|v| (Tool::Minikube, v))).collect())
+            let versions = tools::TOOLS.into_iter().zip([kubectl, minikube, helm, k9s, virtctl]);
+            let mut wanted: Vec<_> = versions.filter_map(|(tool, version)| Some((tool, version?))).collect();
+            if wanted.is_empty() {
+                let cluster = Config::load(cli.config.as_deref())?.kubernetes_version;
+                wanted = vec![(Tool::Kubectl, cluster), (Tool::Minikube, "latest".into())];
+            }
+            Action::InstallTools(wanted)
         }
     };
     let mut cfg = Config::load(cli.config.as_deref())?;
@@ -420,7 +429,7 @@ fn print_versions(cfg: &Config) -> Result<()> {
 
 fn print_tools(cfg: &Config) -> Result<()> {
     for info in tools::read(cfg) {
-        println!("{}", info.tool.name());
+        println!("{}: {}", info.tool.name(), info.tool.about());
         for (path, version) in &info.copies {
             println!("  {version:<12}{}", tools::short(path));
         }

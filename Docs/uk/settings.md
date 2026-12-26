@@ -231,5 +231,5 @@ provisioner = "k8s.io/minikube-hostpath"
 
 | Поле | У файлі | Типово | Що означає |
 |---|---|---|---|
-| Install kubectl and minikube into | `install_dir` | `/usr/local/bin` | Повний шлях або шлях, що починається з `~/`. Дивіться [Яка копія використовується](tools.md#яка-копія-використовується) |
+| Install tools into | `install_dir` | `/usr/local/bin` | Повний шлях або шлях, що починається з `~/`. Дивіться [Яка копія використовується](tools.md#яка-копія-використовується) |
 | Look for new versions of mkctl at the start and every hour | `check_updates` | увімкнено | Питає в GitHub список релізів; само нічого не встановлюється. Дивіться [Оновлення](start.md#оновити-та-видалити-mkctl) |

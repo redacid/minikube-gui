@@ -63,7 +63,7 @@ struct Gui {
     picks: ImagePicks,
     new_nodes: NewNodes,
     /// Versions typed or chosen on the tools page, in the order of `TOOLS`.
-    versions: [String; 2],
+    versions: [String; tools::TOOLS.len()],
     /// Answer of the ISO file dialog while it is open.
     iso_dialog: Option<Receiver<PathBuf>>,
 }
@@ -569,23 +569,23 @@ impl Gui {
             for warning in tools::dir_warnings(&tools::search_dirs(), dir) {
                 ui.colored_label(WARN, warning);
             }
-            self.update_card(ui);
-            ui.add_space(6.0);
-            let tools = match &self.session.tools {
-                None => {
-                    ui.spinner();
-                    return;
-                }
-                Some(Err(e)) => {
-                    ui.colored_label(ERROR, e);
-                    return;
-                }
-                Some(Ok(tools)) => tools,
-            };
-            let idle = self.session.running.is_none();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
-                for ((info, version), color) in tools.iter().zip(&mut self.versions).zip([settings::BLUE, settings::CYAN]) {
+                self.update_card(ui);
+                let tools = match &self.session.tools {
+                    None => {
+                        ui.spinner();
+                        return;
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ERROR, e);
+                        return;
+                    }
+                    Some(Ok(tools)) => tools,
+                };
+                let idle = self.session.running.is_none();
+                let colors = [settings::BLUE, settings::CYAN, settings::PURPLE, settings::ORANGE, settings::PINK];
+                for ((info, version), color) in tools.iter().zip(&mut self.versions).zip(colors) {
                     if tool_card(ui, info, version, rgb(color), idle) {
                         let version = if version.is_empty() { "latest" } else { version.as_str() };
                         wanted = Some(Action::InstallTools(vec![(info.tool, version.into())]));
@@ -1273,9 +1273,12 @@ fn tool_card(ui: &mut Ui, info: &ToolInfo, version: &mut String, color: Color32,
     let mut install = false;
     card(ui, color, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new(info.tool.name()).color(color).strong().size(15.0));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(info.tool.name()).color(color).strong().size(15.0));
+            ui.colored_label(MUTED, info.tool.about());
+        });
         if info.copies.is_empty() {
-            ui.colored_label(WARN, "Not installed");
+            ui.colored_label(if info.tool.needed() { WARN } else { MUTED }, "Not installed");
         }
         for (i, (path, version)) in info.copies.iter().enumerate() {
             ui.horizontal(|ui| {

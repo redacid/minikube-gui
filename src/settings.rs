@@ -185,7 +185,7 @@ pub const GROUPS: &[Group] = &[
         f("extra_start_args", "Other minikube start arguments", "--dry-run", List),
     ]},
     Group { title: "Application", color: TEAL, fields: &[
-        f("install_dir", "Install kubectl and minikube into", "/usr/local/bin", InstallDir),
+        f("install_dir", "Install tools into", "/usr/local/bin", InstallDir),
         f("check_updates", "Look for new versions of mkctl at the start and every hour", "", Switch(true)),
     ] },
 ];

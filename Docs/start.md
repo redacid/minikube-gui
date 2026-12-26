@@ -54,7 +54,7 @@ Then install `kubectl` and `minikube`, if you do not have them:
 mkctl install
 ```
 
-They go to `/usr/local/bin`, which asks for your password. [kubectl and minikube](tools.md) tells how to choose the
+They go to `/usr/local/bin`, which asks for your password. [Tools](tools.md) tells how to choose the
 versions and the folder.
 
 ## The first cluster

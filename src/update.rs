@@ -77,7 +77,7 @@ fn newest(list: &[Value], current: &str) -> Option<Release> {
     (Some(version) > parse(current)).then(|| Release {
         version: format!("{}.{}.{}", version.0, version.1, version.2),
         page: format!("https://github.com/{}/releases/tag/{}", env!("MKCTL_REPO"), release["tag_name"].as_str().unwrap_or_default()),
-        assets: assets.into_iter().filter_map(|p| Some((p, Asset::find(release, p.suffix())?))).collect(),
+        assets: assets.into_iter().filter_map(|p| Some((p, Asset::find(env!("MKCTL_REPO"), release, p.suffix())?))).collect(),
     })
 }
 

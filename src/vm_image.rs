@@ -22,7 +22,7 @@ impl Patched {
     fn from_release(release: &Value) -> Option<Self> {
         let tag = release["tag_name"].as_str()?;
         let (version, revision) = tag.strip_prefix("iso-v")?.rsplit_once('-')?;
-        Some(Self { version: parse(version)?, revision: revision.parse().ok()?, file: Asset::find(release, ".iso")? })
+        Some(Self { version: parse(version)?, revision: revision.parse().ok()?, file: Asset::find(env!("MKCTL_REPO"), release, ".iso")? })
     }
 }
 

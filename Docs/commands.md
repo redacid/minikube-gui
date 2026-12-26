@@ -25,7 +25,7 @@ These change nothing.
 | `mkctl addons --list` | Addons minikube offers; `[x]` are in the settings, `(enabled)` are on in the cluster |
 | `mkctl storage --list` | Storage classes in the settings and in the cluster |
 | `mkctl storage --templates` | Templates of storage classes for the settings file |
-| `mkctl install --list` | Copies and published versions of `kubectl` and `minikube`, and the search order |
+| `mkctl install --list` | Copies and published versions of the [tools](tools.md), and the search order |
 | `mkctl versions` | Kubernetes versions to choose from, and the VM image a new cluster gets |
 | `mkctl update --check` | Whether there is a new version of `mkctl` |
 | `mkctl api-check` | Answer of the API to the saved token |
@@ -106,13 +106,16 @@ Options of `node add`:
 
 ## Install
 
-`mkctl install` without options installs both programs: `kubectl` of the cluster version and the latest `minikube`. If you
-name one of them, only that one is installed.
+`mkctl install` without options installs what `mkctl` needs: `kubectl` of the cluster version and the latest `minikube`. If you
+name programs, only those are installed. [What they are for](tools.md).
 
 | Option | Meaning |
 |---|---|
 | `--kubectl VERSION` | Such as `1.37.3`, or `latest` |
 | `--minikube VERSION` | Such as `1.38.1`, or `latest` |
+| `--helm VERSION` | Such as `4.3.3`, or `latest` |
+| `--k9s VERSION` | Such as `0.60.0`, or `latest` |
+| `--virtctl VERSION` | Such as `1.10.0`, or `latest`. Take the version of your KubeVirt |
 | `--dir FOLDER` | Install there this time, instead of the folder from the settings |
 
 `mkctl update` installs the newest version of `mkctl` itself: [how it works](start.md#update-and-remove-mkctl).

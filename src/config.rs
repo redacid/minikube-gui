@@ -37,7 +37,7 @@ pub struct Config {
     pub service_account: String,
     pub token_duration: String,
     pub token_file: PathBuf,
-    /// Where kubectl and minikube are installed: an absolute path, or one starting with `~/`.
+    /// Where kubectl, minikube and other tools are installed: an absolute path, or one starting with `~/`.
     pub install_dir: String,
     /// Look for a new version of mkctl at the start of the window or the text interface, and every hour.
     pub check_updates: bool,

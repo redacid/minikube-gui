@@ -23,7 +23,7 @@ the background, tested with the `kvm2` driver.
 - **Names that resolve.** `app.minikube` opens in the browser, also when the cluster has several nodes.
 - **AWS storage classes at home.** `gp3` and `efs-sc` on local disks let EKS manifests run unchanged.
 - **Longhorn and KubeVirt.** One setting takes a VM image that has what they need, with its checksum verified. Longhorn itself is one button.
-- **Any version of the tools.** Install a chosen `kubectl` or `minikube` with its checksum verified.
+- **Any version of the tools.** Install a chosen `kubectl`, `minikube`, `helm`, `k9s` or `virtctl` with its checksum verified.
 - **Updates itself.** Looks for a new version every hour, verifies it and installs it when you agree.
 
 ## Install

@@ -213,5 +213,5 @@ Only for the driver `ssh`, except the last one.
 
 | Setting | In the file | Default | Meaning |
 |---|---|---|---|
-| Install kubectl and minikube into | `install_dir` | `/usr/local/bin` | A full path or one that starts with `~/`. See [Which copy is used](tools.md#which-copy-is-used) |
+| Install tools into | `install_dir` | `/usr/local/bin` | A full path or one that starts with `~/`. See [Which copy is used](tools.md#which-copy-is-used) |
 | Look for new versions of mkctl at the start and every hour | `check_updates` | on | Asks GitHub for the list of releases, nothing is installed by itself. See [Update](start.md#update-and-remove-mkctl) |

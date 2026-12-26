@@ -52,7 +52,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/root.rs` | Steps that need root |
 | `src/storage.rs` | Storage classes: editable fields, templates, validation, applying |
 | `src/longhorn.rs` | Longhorn: its release manifest with our settings put in, version checks, waiting until it is ready |
-| `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
+| `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; versions of kubectl, minikube, helm, k9s and virtctl; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
 | `src/offers.rs` | What a new cluster can be made of: published Kubernetes versions, and the VM image behind each choice |

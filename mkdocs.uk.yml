@@ -15,7 +15,7 @@ nav:
       - Кластер і ноди: cluster.md
       - Розширення, сховища, образи: components.md
       - DNS комп'ютера: dns.md
-      - kubectl і minikube: tools.md
+      - Інструменти: tools.md
       - Доповнені образи VM: minikube-iso.md
   - Довідник:
       - Налаштування: settings.md

@@ -1,4 +1,4 @@
-//! kubectl and minikube on this computer: what is installed, what can be, and installing it.
+//! kubectl, minikube and other programs for a cluster on this computer: what is installed, what can be, and installing it.
 use crate::config::Config;
 use crate::images::human_size;
 use crate::ops;
@@ -7,6 +7,8 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// A folder where the system looks for commands.
 pub struct SearchDir {
@@ -27,7 +29,7 @@ impl SearchDir {
         }
         .to_string()];
         if !self.tools.is_empty() {
-            notes.push(format!("has {}", self.tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(" and ")));
+            notes.push(format!("has {}", self.tools.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")));
         }
         notes.join(", ")
     }
@@ -84,42 +86,105 @@ pub fn is_own(dir: &Path) -> bool {
     matches!((me, found), (Ok(me), Some(m)) if me == 0 || (m.uid() == me && m.mode() & 0o200 != 0))
 }
 
+/// The first two are needed for almost everything, the others are only handy.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
     Kubectl,
     Minikube,
+    Helm,
+    K9s,
+    Virtctl,
 }
 
-pub const TOOLS: [Tool; 2] = [Tool::Kubectl, Tool::Minikube];
+pub const TOOLS: [Tool; 5] = [Tool::Kubectl, Tool::Minikube, Tool::Helm, Tool::K9s, Tool::Virtctl];
+
+/// GitHub allows 60 questions an hour without an account, and new versions are rare.
+const LIST_AGE: Duration = Duration::from_secs(30 * 60);
+static LISTS: Mutex<Vec<(Tool, Instant, Vec<String>)>> = Mutex::new(vec![]);
 
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Kubectl => "kubectl",
             Self::Minikube => "minikube",
+            Self::Helm => "helm",
+            Self::K9s => "k9s",
+            Self::Virtctl => "virtctl",
         }
     }
 
-    fn url(self, version: &str) -> String {
+    pub fn about(self) -> &'static str {
         match self {
+            Self::Kubectl => "Commands for the cluster. mkctl needs it",
+            Self::Minikube => "Makes and runs the cluster. mkctl needs it",
+            Self::Helm => "Installs applications from charts",
+            Self::K9s => "Shows and manages what runs in the cluster, in a terminal",
+            Self::Virtctl => "Virtual machines of KubeVirt: console, start, stop. Take the version of your KubeVirt",
+        }
+    }
+
+    pub fn needed(self) -> bool {
+        matches!(self, Self::Kubectl | Self::Minikube)
+    }
+
+    /// The published file with its checksum.
+    fn asset(self, version: &str) -> Result<Asset> {
+        let url = match self {
             Self::Kubectl => format!("https://dl.k8s.io/release/v{version}/bin/linux/amd64/kubectl"),
-            Self::Minikube => {
-                format!("https://storage.googleapis.com/minikube/releases/v{version}/minikube-linux-amd64")
-            }
+            Self::Minikube => format!("https://storage.googleapis.com/minikube/releases/v{version}/minikube-linux-amd64"),
+            Self::Helm => format!("https://get.helm.sh/helm-v{version}-linux-amd64.tar.gz"),
+            Self::K9s => return github_asset("derailed/k9s", version, K9S_FILE),
+            Self::Virtctl => return github_asset("kubevirt/kubevirt", version, VIRTCTL_FILE),
+        };
+        let sum = fetch(&format!("{url}.sha256"))?;
+        let sha256 = sum.split_whitespace().next().context("empty checksum")?.to_string();
+        Ok(Asset { url, sha256, size: 0 })
+    }
+
+    /// Path inside the archive, for tools published as one.
+    fn packed(self) -> Option<&'static str> {
+        match self {
+            Self::Helm => Some("linux-amd64/helm"),
+            Self::K9s => Some("k9s"),
+            _ => None,
         }
     }
 
     /// Published stable versions, newest first.
     pub fn available(self) -> Result<Vec<String>> {
+        let lists = || LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((.., list)) = lists().iter().find(|(tool, at, _)| *tool == self && at.elapsed() < LIST_AGE) {
+            return Ok(list.clone());
+        }
+        let list = self.published()?;
+        let mut lists = lists();
+        lists.retain(|(tool, ..)| *tool != self);
+        lists.push((self, Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    fn published(self) -> Result<Vec<String>> {
+        // Older kubectl has no SHA-256 checksum to verify, older helm needs a part inside the cluster.
         let (url, field, prefix, oldest) = match self {
-            // Older kubectl has no SHA-256 checksum to verify.
-            Self::Kubectl => {
-                let url = "https://api.github.com/repos/kubernetes/kubernetes/git/matching-refs/tags/v1.";
-                (url, "ref", "refs/tags/v", (1, 16, 0))
-            }
+            Self::Kubectl => (
+                "https://api.github.com/repos/kubernetes/kubernetes/git/matching-refs/tags/v1.",
+                "ref",
+                "refs/tags/v",
+                (1, 16, 0),
+            ),
             Self::Minikube => ("https://storage.googleapis.com/minikube/releases.json", "name", "v", (1, 0, 0)),
+            Self::Helm => ("https://api.github.com/repos/helm/helm/git/matching-refs/tags/v", "ref", "refs/tags/v", (3, 0, 0)),
+            Self::K9s => ("https://api.github.com/repos/derailed/k9s/releases?per_page=40", "tag_name", "v", (0, 0, 0)),
+            Self::Virtctl => {
+                ("https://api.github.com/repos/kubevirt/kubevirt/releases?per_page=40", "tag_name", "v", (0, 0, 0))
+            }
         };
-        let list: Vec<Value> = serde_json::from_str(&fetch(url)?).context("reading the version list")?;
+        let mut list: Vec<Value> = serde_json::from_str(&fetch(url)?).context("reading the version list")?;
+        match self {
+            Self::K9s => list.retain(|r| Asset::find("derailed/k9s", r, K9S_FILE).is_some()),
+            Self::Virtctl => list.retain(|r| Asset::find("kubevirt/kubevirt", r, VIRTCTL_FILE).is_some()),
+            _ => {}
+        }
         let names = list.iter().filter_map(|v| v[field].as_str()?.strip_prefix(prefix));
         let mut versions: Vec<_> = names.filter_map(parse).filter(|v| *v >= oldest).collect();
         versions.sort_unstable_by(|a, b| b.cmp(a));
@@ -130,19 +195,33 @@ impl Tool {
     fn latest(self) -> Result<String> {
         match self {
             Self::Kubectl => clean(&fetch("https://dl.k8s.io/release/stable.txt")?),
-            Self::Minikube => Ok(self.available()?.remove(0)),
+            Self::Helm => clean(&fetch("https://get.helm.sh/helm-latest-version")?),
+            _ => Ok(self.available()?.remove(0)),
         }
     }
 
     pub fn version_of(self, path: &Path) -> Result<String> {
-        let path = path.to_str().context("path is not UTF-8")?;
-        let (args, pointer): (&[&str], _) = match self {
-            Self::Kubectl => (&["version", "--client", "-o", "json"], "/clientVersion/gitVersion"),
-            Self::Minikube => (&["version", "-o", "json"], "/minikubeVersion"),
+        let args: &[&str] = match self {
+            Self::Kubectl | Self::Virtctl => &["version", "--client"],
+            _ => &["version", "--short"],
         };
-        let out: Value = serde_json::from_str(&capture(path, args)?)?;
-        clean(out.pointer(pointer).and_then(Value::as_str).context("no version in the output")?)
+        version_in(&capture(path.to_str().context("path is not UTF-8")?, args)?)
     }
+}
+
+/// Only releases with a checksum are offered, that is since the middle of 2025.
+const K9S_FILE: &str = "k9s_Linux_amd64.tar.gz";
+const VIRTCTL_FILE: &str = "-linux-amd64";
+
+fn github_asset(repo: &str, version: &str, file: &str) -> Result<Asset> {
+    let release = fetch(&format!("https://api.github.com/repos/{repo}/releases/tags/v{version}"))?;
+    Asset::find(repo, &serde_json::from_str(&release)?, file).context("it has no file for Linux with a checksum")
+}
+
+/// The first version such as `v1.37.3` in what a tool prints about itself, without build data after a `+`.
+fn version_in(out: &str) -> Result<String> {
+    let mut words = out.split(|c: char| !(c.is_ascii_alphanumeric() || "-.".contains(c)));
+    words.find_map(|w| clean(w.strip_prefix('v')?).ok()).context("no version in the output")
 }
 
 pub struct ToolInfo {
@@ -220,7 +299,7 @@ pub fn install(cfg: &Config, r: &Runner, wanted: &[(Tool, String)]) -> Result<()
         if is_own(&target) { r.run("install", &args)? } else { r.run_root("install", &args)? }
         for (tool, version) in versions {
             let file = target.join(tool.name());
-            // Very old releases cannot print their version as JSON; the checksum was right anyway.
+            // Very old releases print it in another way; the checksum was right anyway.
             if let Ok(installed) = tool.version_of(&file) {
                 ensure!(installed == version, "{} reports version {installed} instead of {version}", short(&file));
             }
@@ -235,18 +314,23 @@ pub fn install(cfg: &Config, r: &Runner, wanted: &[(Tool, String)]) -> Result<()
     result
 }
 
-/// Downloads into `dir` and checks the published SHA-256.
+/// Downloads into `dir` and checks the published SHA-256. Returns the program itself.
 fn download(r: &Runner, tool: Tool, version: &str, dir: &Path) -> Result<String> {
-    let url = tool.url(version);
-    let sum = fetch(&format!("{url}.sha256")).with_context(|| format!("{} {version} is not available", tool.name()))?;
-    let sum = sum.split_whitespace().next().context("empty checksum")?;
-    let file = dir.join(tool.name()).to_str().context("path is not UTF-8")?.to_string();
-    r.run("curl", &["-fsSL", &url, "-o", &file])?;
-    r.run_with_input("sha256sum", &["-c", "-"], Some(&format!("{sum}  {file}\n")))?;
-    Ok(file)
+    let asset = tool.asset(version).with_context(|| format!("{} {version} is not available", tool.name()))?;
+    let file = dir.join(tool.name());
+    if let Some(packed) = tool.packed() {
+        let archive = dir.join(asset.name());
+        asset.download(r, &archive)?;
+        let (archive, dir) = (archive.to_str().context("path is not UTF-8")?, dir.to_str().context("path is not UTF-8")?);
+        let strip = format!("--strip-components={}", packed.matches('/').count());
+        r.run("tar", &["-xzf", archive, "-C", dir, &strip, packed])?;
+    } else {
+        asset.download(r, &file)?;
+    }
+    Ok(file.to_str().context("path is not UTF-8")?.to_string())
 }
 
-/// A file of a release in our repository on GitHub.
+/// A published file that can be verified.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asset {
     pub url: String,
@@ -256,11 +340,11 @@ pub struct Asset {
 
 impl Asset {
     /// `None` for anything unexpected: the name becomes a file name.
-    pub fn find(release: &Value, suffix: &str) -> Option<Self> {
+    pub fn find(repo: &str, release: &Value, suffix: &str) -> Option<Self> {
         let tag = release["tag_name"].as_str()?;
         let asset = release["assets"].as_array()?.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(suffix)))?;
         let url = asset["browser_download_url"].as_str()?;
-        let file = url.strip_prefix(&format!("https://github.com/{}/releases/download/{tag}/", env!("MKCTL_REPO")))?;
+        let file = url.strip_prefix(&format!("https://github.com/{repo}/releases/download/{tag}/"))?;
         let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
         let plain = file.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)) && !file.starts_with('.');
         (plain && sha256.len() == 64 && sha256.chars().all(|c| c.is_ascii_hexdigit())).then(|| Self {
@@ -282,7 +366,8 @@ impl Asset {
     }
 
     pub fn download(&self, r: &Runner, to: &Path) -> Result<()> {
-        r.log(format!("Downloading {}, {}", self.name(), human_size(self.size)));
+        let size = if self.size > 0 { format!(", {}", human_size(self.size)) } else { String::new() };
+        r.log(format!("Downloading {}{size}", self.name()));
         r.run("curl", &["-fsSL", &self.url, "-o", to.to_str().context("path is not UTF-8")?])?;
         ensure!(self.is(to)?, "the checksum of the downloaded {} is wrong, try again", self.name());
         r.log("The checksum is right");
@@ -330,7 +415,7 @@ pub mod tests {
         assert!(dir_warnings(&dirs, "/a").is_empty() && dir_warnings(&dirs, "/b").is_empty());
         assert_eq!(dir_warnings(&dirs, "/c"), ["kubectl from /b is found first and stays in use"]);
         assert!(dir_warnings(&dirs, "/d")[0].contains("add it to PATH"));
-        assert_eq!(dirs[2].note(), "asks for a password, has kubectl and minikube");
+        assert_eq!(dirs[2].note(), "asks for a password, has kubectl, minikube, helm, k9s, virtctl");
     }
 
     #[test]
@@ -348,6 +433,20 @@ pub mod tests {
             assert!(clean(bad).is_err(), "{bad}");
         }
         assert!(parse("1.10.0") > parse("1.9.9"));
+    }
+
+    #[test]
+    fn versions_are_found_in_what_the_tools_print() {
+        for (out, version) in [
+            ("Client Version: v1.37.3\nKustomize Version: v5.7.1", "1.37.3"),
+            ("v1.38.1", "1.38.1"),
+            ("v4.3.3+gcd79a89", "4.3.3"),
+            ("Version              v0.60.0\nCommit               04f008a", "0.60.0"),
+            ("Client Version: version.Info{GitVersion:\"v1.9.0-rc.1\", GoVersion:\"go1.26.4\"}", "1.9.0-rc.1"),
+        ] {
+            assert_eq!(version_in(out).unwrap(), version);
+        }
+        assert!(version_in("go1.26.4").is_err());
     }
 
     #[test]

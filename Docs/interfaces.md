@@ -35,7 +35,7 @@ One action runs at a time. Its output appears at the bottom of the window as it 
 | **Cluster** | All actions on the left. State, load, workloads, ingresses and volume claims on the right, updated by themselves |
 | **Nodes** | Every node with its load; adding and deleting nodes |
 | **Images** | Images in the cluster and in the Docker of this computer |
-| **Tools** | Versions of `kubectl` and `minikube` |
+| **Tools** | Versions of [`kubectl`, `minikube`, `helm`, `k9s` and `virtctl`](tools.md), and of `mkctl` |
 | **Settings** | All settings in tabs, with **Save**, **Revert** and **Load defaults** |
 
 The dot at the bottom left shows whether the cluster is running.
@@ -108,8 +108,7 @@ from a template, `d` removes one from the settings and `Esc` finishes.
 
 ### Tools
 
-Type the beginning of a version to filter the list, `Enter` installs the chosen one. `Tab` switches between `kubectl` and
-`minikube`.
+Type the beginning of a version to filter the list, `Enter` installs the chosen one. `Tab` goes to the next program.
 
 ## Command line
 
