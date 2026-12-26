@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 - 2026-12-26
+
+### Changed
+
+- Change the assistant: the output of a command takes most of the page, so that its progress can be followed
+- Change steps that need root: no password dialog when sudo works without a password
+- Change the assistant: the field for a request is twice as tall, and its upper edge can be dragged
+
+### Fixed
+
+- Fix the message when Claude Code or Codex is not installed
+
 ## 0.3.0 - 2026-12-26
 
 ### Added
