@@ -1,6 +1,7 @@
 use crate::images::{NoImages, human_size};
 use crate::info::Section;
 use crate::nodes::{self, NewNodes, Node};
+use crate::offers::Offers;
 use crate::ops::{Action, MENU, Status};
 use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
@@ -246,6 +247,9 @@ impl Gui {
                 if page == Page::Tools {
                     self.session.load_tools();
                 }
+                if page == Page::Settings {
+                    self.session.retry_offers();
+                }
                 if self.form.is_err() {
                     self.form = self.session.form();
                 }
@@ -399,7 +403,7 @@ impl Gui {
             card(ui, color, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
                 ui.label(RichText::new("Settings").strong());
-                setting_fields(ui, &fields, form, color, &self.session.status);
+                setting_fields(ui, &fields, form, color, &self.session.status, None);
                 if let Action::DiskExtend { backup, .. } = action {
                     ui.horizontal(|ui| {
                         toggle(ui, backup, "Back up the disk first", color);
@@ -806,6 +810,7 @@ impl Gui {
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
+        self.session.load_offers();
         let form = match &mut self.form {
             Ok(form) => form,
             Err(e) => {
@@ -882,7 +887,7 @@ impl Gui {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     ui.label(RichText::new(group.title).color(color).strong().size(17.0));
                     let fields: Vec<_> = group.fields.iter().collect();
-                    browse = setting_fields(ui, &fields, form, color, &self.session.status);
+                    browse = setting_fields(ui, &fields, form, color, &self.session.status, self.session.offers.as_ref());
                     if group.fields.iter().any(|f| matches!(f.kind, Kind::Addons | Kind::StorageClasses) || f.key == "longhorn") {
                         ui.colored_label(MUTED, "To bring changes into a running cluster, save and press the button for them on the Cluster page.");
                     }
@@ -1034,6 +1039,7 @@ fn setting_fields(
     form: &mut Form,
     color: Color32,
     status: &Option<Result<Status, String>>,
+    offers: Option<&Offers>,
 ) -> bool {
     let is_wide = |f: &&&Field| matches!(f.kind, Kind::Addons | Kind::InstallDir | Kind::StorageClasses);
     let (wide, narrow): (Vec<&Field>, Vec<&Field>) = fields.iter().partition(is_wide);
@@ -1054,9 +1060,22 @@ fn setting_fields(
             for (col, field) in cols.iter_mut().zip(pair) {
                 let changed = form.is_changed(field.key);
                 let value = form.values.get_mut(field.key).expect("every field has a value");
-                browse |= input(col, field, value, changed, color);
+                browse |= input(col, field, value, changed, color, offers);
             }
         });
+        // Under both fields, as they choose the image together.
+        if let Some(field) = pair.iter().find(|f| ["vm_image", "kubernetes_version"].contains(&f.key)) {
+            match offers {
+                Some(offers) => {
+                    if let Some(note) = offers.note(field.key, &form.values) {
+                        ui.colored_label(if note.warning { WARN } else if field.key == "vm_image" { OK } else { MUTED }, note.text);
+                    }
+                }
+                None => {
+                    ui.colored_label(MUTED, "Asking minikube and GitHub...");
+                }
+            }
+        }
     }
     if form.values["iso_url"] != iso {
         form.set_iso(form.values["iso_url"].clone());
@@ -1114,7 +1133,7 @@ fn addon_picker(
 
 /// One setting: its label, with a dot if changed, and the control for its kind. Returns true when
 /// the button to choose a file is pressed.
-fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32) -> bool {
+fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32, offers: Option<&Offers>) -> bool {
     ui.spacing_mut().item_spacing.y = 5.0;
     let label = if changed {
         RichText::new(format!("{}  •", field.label)).color(color)
@@ -1143,6 +1162,10 @@ fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: C
             });
         }
         Kind::Choice(options) => choice(ui, field, value, options, width),
+        Kind::KubernetesVersion => {
+            let versions: Vec<&str> = offers.iter().flat_map(|o| o.kubernetes.iter().flatten()).map(String::as_str).collect();
+            choice(ui, field, value, &versions, width);
+        }
         Kind::Suggest(options) => {
             ui.horizontal(|ui| {
                 let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
@@ -1214,7 +1237,7 @@ fn class_fields(ui: &mut Ui, class: &mut StorageClass, color: Color32) {
         ui.columns(2, |cols| {
             for (col, field) in cols.iter_mut().zip(pair) {
                 let mut text = class.get(field.key);
-                input(col, field, &mut text, false, color);
+                input(col, field, &mut text, false, color, None);
                 class.set(field.key, &text);
             }
         });
@@ -1223,7 +1246,7 @@ fn class_fields(ui: &mut Ui, class: &mut StorageClass, color: Color32) {
 
 /// A folder to type or pick from the ones searched for commands, listed in search order.
 fn dir_picker(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32) {
-    input(ui, field, value, changed, color);
+    input(ui, field, value, changed, color, None);
     let dirs = tools::search_dirs();
     for warning in tools::dir_warnings(&dirs, value) {
         ui.colored_label(WARN, warning);
@@ -1294,7 +1317,7 @@ fn tool_card(ui: &mut Ui, info: &ToolInfo, version: &mut String, color: Color32,
 
 fn choice(ui: &mut Ui, field: &Field, value: &mut String, options: &[&str], width: f32) {
     let name = |o: &str| if o.is_empty() { "auto".to_string() } else { o.to_string() };
-    egui::ComboBox::from_id_salt(field.key).width(width).selected_text(name(value)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(field.key).width(width).height(320.0).selected_text(name(value)).show_ui(ui, |ui| {
         for option in options {
             ui.selectable_value(value, option.to_string(), name(option));
         }

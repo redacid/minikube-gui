@@ -37,6 +37,8 @@ pub enum Kind {
     Addons,
     /// A folder, typed or picked from the ones searched for commands.
     InstallDir,
+    /// One of the published versions, see `offers`.
+    KubernetesVersion,
     /// `StorageClass` items as JSON.
     StorageClasses,
 }
@@ -65,7 +67,7 @@ use Kind::*;
 pub const GROUPS: &[Group] = &[
     Group { title: "Cluster", color: BLUE, fields: &[
         f("profile", "Profile name", "minikube", Text),
-        f("kubernetes_version", "Kubernetes version", "1.37.3", Text),
+        f("kubernetes_version", "Kubernetes version", "1.37.3", KubernetesVersion),
         f("driver", "Driver", "auto", Choice(&["", "kvm2", "qemu2", "docker", "podman", "virtualbox", "vmware", "ssh", "none"])),
         f("container_runtime", "Container runtime", "auto", Choice(&["", "containerd", "cri-o", "docker"])),
         f("nodes", "Nodes", "1", Number),
@@ -84,7 +86,7 @@ pub const GROUPS: &[Group] = &[
     ]},
     Group { title: "VM image and KVM", color: PURPLE, fields: &[
         f("vm_image", "VM image (patched: for Longhorn)", "", Choice(vm_image::KINDS)),
-        f("iso_url", "Own VM image: file or address", "https://example.test/minikube.iso", Iso),
+        f("iso_url", "Own VM image: file or address", "used when own is chosen", Iso),
         f("base-image", "Base image (docker, podman)", "standard kicbase image", Text),
         f("kvm-network", "KVM network", "default", Text),
         f("kvm-qemu-uri", "KVM connection URI", "qemu:///system", Text),

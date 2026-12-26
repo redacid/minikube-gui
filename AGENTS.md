@@ -10,7 +10,7 @@ The commands act on the developer's real cluster and computer.
 - Do not run these without being asked: `deploy`, `start`, `stop`, `destroy`, `node add`, `node remove`, `addons`,
   `storage`, `metrics`, `dns`, `token`, `disk-extend`, `install`, `update`, and `image` with anything but `list`. The same goes for
   `minikube` and `kubectl` commands that change something.
-- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `update --check`, `--help`.
+- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `update --check`, `versions`, `--help`.
 - To test cluster changes, use a separate profile through `--config FILE`, and delete it afterwards. Compare
   `~/.minikube/profiles/minikube/config.json` before and after. Do not run `dns` for a test profile: it changes the host.
 - `make release`, `make push-tag` and pushing a `v*` tag publish a release: only when asked. Try them in a clone with a local
@@ -55,6 +55,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
+| `src/offers.rs` | What a new cluster can be made of: published Kubernetes versions, and the VM image behind each choice |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
 | `packaging/` | deb script, rpm spec, menu entry, logo: `icon.svg`, and `icon.png` made from it with `inkscape packaging/icon.svg -w 256 -h 256 -o packaging/icon.png` |
 | `Docs/`, `Docs/uk/` | Documentation in English and Ukrainian, with the same file names. A test checks that both name every setting and command |
@@ -121,6 +122,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - The patched DNS pod and the `ingress-dns` addon use the same pod name, so only one can run. `ingress_dns::run` switches
   between them and keeps the addon off for the patched one, or minikube would bring its own back on the next start.
 - `minikube start` with other settings changes an existing cluster in place, so `deploy` refuses an existing profile.
+- The number in the name of the standard VM image can differ from the version of minikube, so `offers.rs` reads it from `minikube start --help`.
 - Files of a release are found by the ends of their names in `update.rs`. Installed copies cannot be changed: keep the names.
 - After an update the running program is still the old one, and its own path ends in ` (deleted)`. Use `update::exe`.
 - `PATH` of a program started from a menu can differ from the one in a terminal.

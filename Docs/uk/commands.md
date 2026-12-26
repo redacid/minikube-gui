@@ -26,6 +26,7 @@
 | `mkctl storage --list` | Класи сховища в налаштуваннях і в кластері |
 | `mkctl storage --templates` | Шаблони класів сховища для файлу налаштувань |
 | `mkctl install --list` | Копії та опубліковані версії `kubectl` і `minikube`, а також порядок пошуку |
+| `mkctl versions` | Версії Kubernetes на вибір і образ VM, який отримає новий кластер |
 | `mkctl update --check` | Чи є нова версія `mkctl` |
 | `mkctl api-check` | Відповідь API на збережений токен |
 

@@ -63,7 +63,7 @@ provisioner = "k8s.io/minikube-hostpath"
 | Поле | У файлі | Типово | Що означає |
 |---|---|---|---|
 | Profile name | `profile` | `minikube` | Назва кластера в minikube і `kubectl`. Інша назва — це [інший кластер](cluster.md#кілька-кластерів) |
-| Kubernetes version | `kubernetes_version` | `1.37.3` | Версія Kubernetes. Її має підтримувати ваша версія minikube |
+| Kubernetes version | `kubernetes_version` | `1.37.3` | Версія Kubernetes. Вибирається зі списку опублікованих, починаючи з найстарішої, яку запускає ваш minikube. Якщо вона новіша за відомі minikube, про це скаже примітка |
 | Driver | `driver` | `kvm2` | У чому працює кластер. `kvm2`, `qemu2`, `virtualbox`, `vmware` — у VM. `docker`, `podman` — у контейнері. `ssh` — на іншому комп'ютері. `none` — просто на цьому |
 | Container runtime | `container_runtime` | `containerd` | Середовище контейнерів: `containerd`, `cri-o` або `docker` |
 | Nodes | `flags.nodes` | 1 | Кількість нод однакового розміру. Ноди іншого розміру [додайте потім](cluster.md#додати-ноди) |
@@ -91,7 +91,7 @@ provisioner = "k8s.io/minikube-hostpath"
 
 | Поле | У файлі | Типово | Що означає |
 |---|---|---|---|
-| VM image | `vm_image` | `standard` | `standard` — образ minikube. `patched` — [наш, для Longhorn і KubeVirt](minikube-iso.md); завантажується і перевіряється під час створення кластера. `own` — образ із наступного поля |
+| VM image | `vm_image` | `standard` | `standard` — образ minikube. `patched` — [наш, для Longhorn і KubeVirt](minikube-iso.md); завантажується і перевіряється під час створення кластера. `own` — образ із наступного поля. Рядок нижче називає образ, який отримає новий кластер |
 | Own VM image | `iso_url` | | Файл або адреса, діє разом з `own`. **Open file** вибирає файл на цьому комп'ютері та вмикає `own` |
 | Base image | `flags.base-image` | образ minikube | Те саме для `docker` і `podman` |
 | KVM network | `flags.kvm-network` | `default` | Мережа libvirt, у якій працює VM |

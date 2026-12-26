@@ -5,6 +5,7 @@ mod info;
 mod ingress_dns;
 mod longhorn;
 mod nodes;
+mod offers;
 mod ops;
 mod plan;
 mod root;
@@ -120,6 +121,8 @@ enum Cmd {
         #[arg(long)]
         no_backup: bool,
     },
+    /// Show the Kubernetes versions to choose from and the VM image a new cluster gets
+    Versions,
     /// Install kubectl and minikube, both unless one is named
     Install {
         /// Version such as 1.37.3, or "latest" [default: the cluster version from the settings]
@@ -309,6 +312,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Token => Action::ServiceAccount,
         Cmd::ApiCheck => Action::ApiCheck,
         Cmd::DiskExtend { size_gb, no_backup } => Action::DiskExtend { size_gb, backup: !no_backup },
+        Cmd::Versions => return print_versions(&Config::load(cli.config.as_deref())?),
         Cmd::Install { list: true, .. } => return print_tools(&Config::load(cli.config.as_deref())?),
         Cmd::Install { kubectl: None, minikube: None, dir, .. } => {
             install_dir = dir;
@@ -387,6 +391,33 @@ fn print_storage(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// One line per minor version.
+fn print_by_minor(versions: &[String]) {
+    let mut minor = "";
+    for version in versions {
+        let this = version.rsplit_once('.').map_or(version.as_str(), |(m, _)| m);
+        print!("{}{version}", if this == minor { " " } else { "\n    " });
+        minor = this;
+    }
+    println!("\n");
+}
+
+fn print_versions(cfg: &Config) -> Result<()> {
+    let offers = offers::Offers::read();
+    let form = settings::Form::new(cfg.clone());
+    let say = |label: &str, value: &str, key| {
+        println!("{label}: {value}");
+        if let Some(note) = offers.note(key, &form.values) {
+            println!("  {}{}", if note.warning { "WARNING: " } else { "" }, note.text);
+        }
+    };
+    say("VM image", &cfg.vm_image, "vm_image");
+    say("Kubernetes", &cfg.kubernetes_version, "kubernetes_version");
+    println!("Versions to choose from:");
+    print_by_minor(offers.kubernetes.as_ref().map_err(|e| anyhow!("cannot list versions: {e}"))?);
+    Ok(())
+}
+
 fn print_tools(cfg: &Config) -> Result<()> {
     for info in tools::read(cfg) {
         println!("{}", info.tool.name());
@@ -396,14 +427,7 @@ fn print_tools(cfg: &Config) -> Result<()> {
         if info.copies.is_empty() {
             println!("  not installed");
         }
-        // One line per minor version.
-        let mut minor = "";
-        for version in info.available.as_ref().map_err(|e| anyhow!("cannot list versions: {e}"))? {
-            let this = version.rsplit_once('.').map_or(version.as_str(), |(m, _)| m);
-            print!("{}{version}", if this == minor { " " } else { "\n    " });
-            minor = this;
-        }
-        println!("\n");
+        print_by_minor(info.available.as_ref().map_err(|e| anyhow!("cannot list versions: {e}"))?);
     }
     println!("Folders searched for commands, the first match is used:");
     let dirs = tools::search_dirs();

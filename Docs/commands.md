@@ -26,6 +26,7 @@ These change nothing.
 | `mkctl storage --list` | Storage classes in the settings and in the cluster |
 | `mkctl storage --templates` | Templates of storage classes for the settings file |
 | `mkctl install --list` | Copies and published versions of `kubectl` and `minikube`, and the search order |
+| `mkctl versions` | Kubernetes versions to choose from, and the VM image a new cluster gets |
 | `mkctl update --check` | Whether there is a new version of `mkctl` |
 | `mkctl api-check` | Answer of the API to the saved token |
 

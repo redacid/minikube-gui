@@ -110,7 +110,7 @@ impl Tool {
     }
 
     /// Published stable versions, newest first.
-    fn available(self) -> Result<Vec<String>> {
+    pub fn available(self) -> Result<Vec<String>> {
         let (url, field, prefix, oldest) = match self {
             // Older kubectl has no SHA-256 checksum to verify.
             Self::Kubectl => {

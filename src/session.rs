@@ -1,6 +1,7 @@
 //! State shared by the TUI and the GUI: one background action, its log, and periodic status.
 use crate::config::Config;
 use crate::images::{self, Images};
+use crate::offers::Offers;
 use crate::ops::{self, Action, Status};
 use crate::plan::{self, Facts, Plan};
 use crate::run::{Runner, Sink};
@@ -22,6 +23,7 @@ enum Event {
     Status(Result<Status, String>),
     Images(Result<Images, String>),
     Tools(Result<Vec<ToolInfo>, String>),
+    Offers(Offers),
     /// Whether the user asked for it, and the newer version if there is one.
     Update(bool, Result<Option<Release>, String>),
     /// With the number of the request, as a later one makes it useless.
@@ -39,6 +41,9 @@ pub struct Session {
     /// `None` until first asked for with `load_tools`.
     pub tools: Option<Result<Vec<ToolInfo>, String>>,
     tools_loading: bool,
+    /// `None` until read, see `load_offers`.
+    pub offers: Option<Offers>,
+    offers_loading: bool,
     /// Result of the last check for a new version of mkctl, `None` before the first one.
     pub update: Option<Result<Option<Release>, String>>,
     pub update_checking: bool,
@@ -56,7 +61,7 @@ pub struct Session {
 impl Session {
     pub fn new(config_path: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
-        Self { config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
+        Self { config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
     }
 
     /// Read again for every use, so edits apply without a restart.
@@ -113,6 +118,23 @@ impl Session {
         std::thread::spawn(move || {
             let _ = tx.send(Event::Tools(cfg.map(|c| tools::read(&c))));
         });
+    }
+
+    /// Reads what a new cluster can be made of, unless it is known. Call whenever the settings are shown.
+    pub fn load_offers(&mut self) {
+        if self.offers_loading || self.offers.is_some() {
+            return;
+        }
+        self.offers_loading = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Offers(Offers::read()));
+        });
+    }
+
+    /// Tries again what could not be read, for when the settings are opened.
+    pub fn retry_offers(&mut self) {
+        self.offers.take_if(|o| o.failed());
     }
 
     /// Looks for a new version of mkctl. What the user did not ask for stays out of the output.
@@ -208,6 +230,8 @@ impl Session {
                     }
                     if matches!(action, Action::InstallTools(_)) {
                         self.load_tools();
+                        // They depend on the version of minikube.
+                        self.offers = None;
                     }
                     self.push(match result {
                         Ok(()) => format!("OK: {}", action.title()),
@@ -231,6 +255,10 @@ impl Session {
                 Event::Images(images) => {
                     self.images = Some(images);
                     self.images_loading = false;
+                }
+                Event::Offers(offers) => {
+                    self.offers = Some(offers);
+                    self.offers_loading = false;
                 }
                 Event::Tools(tools) => {
                     self.tools = Some(tools);

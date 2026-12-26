@@ -61,7 +61,7 @@ In the tables below `flags.nodes` means the key `nodes` in the section `[flags]`
 | Setting | In the file | Default | Meaning |
 |---|---|---|---|
 | Profile name | `profile` | `minikube` | Name of the cluster in minikube and `kubectl`. Another name is [another cluster](cluster.md#several-clusters) |
-| Kubernetes version | `kubernetes_version` | `1.37.3` | Your version of minikube has to support it |
+| Kubernetes version | `kubernetes_version` | `1.37.3` | Chosen from the published versions, from the oldest one your minikube can start. A note tells if it is newer than the ones minikube knows |
 | Driver | `driver` | `kvm2` | What the cluster runs in. `kvm2`, `qemu2`, `virtualbox`, `vmware`: a VM. `docker`, `podman`: a container. `ssh`: another computer. `none`: this computer itself |
 | Container runtime | `container_runtime` | `containerd` | `containerd`, `cri-o` or `docker` |
 | Nodes | `flags.nodes` | 1 | Number of nodes of the same size. For different sizes [add them later](cluster.md#add-nodes) |
@@ -85,7 +85,7 @@ In the tables below `flags.nodes` means the key `nodes` in the section `[flags]`
 
 | Setting | In the file | Default | Meaning |
 |---|---|---|---|
-| VM image | `vm_image` | `standard` | `standard` is the one of minikube. `patched` is [ours for Longhorn and KubeVirt](minikube-iso.md), downloaded and verified at deploy. `own` is the next setting |
+| VM image | `vm_image` | `standard` | `standard` is the one of minikube. `patched` is [ours for Longhorn and KubeVirt](minikube-iso.md), downloaded and verified at deploy. `own` is the next setting. The line below names the image a new cluster will get |
 | Own VM image | `iso_url` | | A file or address, used with `own`. **Open file** picks a file on this computer and chooses `own` |
 | Base image | `flags.base-image` | image of minikube | The same for `docker` and `podman` |
 | KVM network | `flags.kvm-network` | `default` | libvirt network of the VM |

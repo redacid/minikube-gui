@@ -1,5 +1,6 @@
 use crate::images::{Images, NoImages, human_size};
 use crate::nodes::{NewNodes, Node, can_add_control_plane};
+use crate::offers::Offers;
 use crate::ops::{Action, MENU, Status};
 use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
@@ -78,6 +79,8 @@ struct Settings {
     editing: Option<String>,
     /// Addons minikube offers, while their checklist is open.
     addons: Option<(Vec<String>, ListState)>,
+    /// Versions of Kubernetes, while the list to choose from is open.
+    versions: Option<(Vec<String>, ListState)>,
     /// Editor of the storage classes while it is open.
     classes: Option<ClassPage>,
     message: String,
@@ -200,6 +203,7 @@ impl Tui {
             KeyCode::Char('q') | KeyCode::Esc => return self.session.running.is_none(),
             KeyCode::Tab => {
                 self.settings.open = true;
+                self.session.retry_offers();
                 if self.settings.form.is_err() {
                     self.settings.form = self.session.form();
                 }
@@ -333,7 +337,7 @@ impl Tui {
             hint.push_str("  Up/Down select  Enter edit  Left/Right/Space change  r revert");
             // Lists open over the plan, they need the room.
             let area = if settings.is_editing() && settings.editing.is_none() { body } else { bottom };
-            settings.draw_in(f, area, message, footer, &hint);
+            settings.draw_in(f, area, message, footer, &hint, None);
         } else {
             f.render_widget(Line::from(hint).dim(), footer);
         }
@@ -354,7 +358,8 @@ impl Tui {
 
     fn draw(&mut self, f: &mut Frame) {
         if self.settings.open {
-            return self.settings.draw(f);
+            self.session.load_offers();
+            return self.settings.draw(f, self.session.offers.as_ref());
         }
         if self.review.is_some() {
             return self.draw_review(f);
@@ -761,12 +766,12 @@ const LIST_SEPARATOR: &str = "; ";
 impl Settings {
     fn new(form: Result<Form, String>, rows: Vec<Row<&'static Field>>) -> Self {
         let list = ListState::default().with_selected(Some(1));
-        Self { open: false, form, list, rows, editing: None, addons: None, classes: None, message: String::new() }
+        Self { open: false, form, list, rows, editing: None, addons: None, versions: None, classes: None, message: String::new() }
     }
 
     /// Keys go to a text or a list that is open inside the page.
     fn is_editing(&self) -> bool {
-        self.editing.is_some() || self.addons.is_some() || self.classes.is_some()
+        self.editing.is_some() || self.addons.is_some() || self.versions.is_some() || self.classes.is_some()
     }
 
     fn on_key(&mut self, key: KeyCode, session: &mut Session) {
@@ -789,6 +794,22 @@ impl Settings {
                 KeyCode::Up | KeyCode::Char('k') => list.select(Some((i + names.len() - 1) % names.len())),
                 KeyCode::Char(' ') => toggle_item(value, &names[i]),
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => self.addons = None,
+                _ => {}
+            }
+            return;
+        }
+        if let Some((versions, list)) = &mut self.versions {
+            let (i, last) = (list.selected().unwrap_or(0), versions.len() - 1);
+            match key {
+                KeyCode::Down | KeyCode::Char('j') => list.select(Some((i + 1).min(last))),
+                KeyCode::Up | KeyCode::Char('k') => list.select(Some(i.saturating_sub(1))),
+                KeyCode::PageDown => list.select(Some((i + 10).min(last))),
+                KeyCode::PageUp => list.select(Some(i.saturating_sub(10))),
+                KeyCode::Enter => {
+                    *value = versions[i].clone();
+                    self.versions = None;
+                }
+                KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => self.versions = None,
                 _ => {}
             }
             return;
@@ -838,6 +859,14 @@ impl Settings {
                     Some(Ok(Status { addons: Some(Err(e)), .. })) => self.message = format!("ERROR: {e}"),
                     _ => self.message = "Still reading the addon list, try again".into(),
                 },
+                Kind::KubernetesVersion => match session.offers.as_ref().map(|o| &o.kubernetes) {
+                    Some(Ok(versions)) => {
+                        let now = versions.iter().position(|v| v == value).unwrap_or(0);
+                        self.versions = Some((versions.clone(), ListState::default().with_selected(Some(now))));
+                    }
+                    Some(Err(e)) => self.message = format!("ERROR: cannot list the versions: {e}"),
+                    None => self.message = "Still reading the versions, try again".into(),
+                },
                 Kind::StorageClasses => self.classes = Some(ClassPage::default()),
                 Kind::Switch(_) => *value = (value != "true").to_string(),
                 Kind::InstallDir if key != KeyCode::Enter => {
@@ -862,14 +891,14 @@ impl Settings {
         self.rows[..=selected].iter().filter(|r| r.2.is_none()).count() - 1
     }
 
-    fn draw(&mut self, f: &mut Frame) {
+    fn draw(&mut self, f: &mut Frame, offers: Option<&Offers>) {
         let [body, message, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(f.area());
         let hint = " Up/Down select  PgUp/PgDn tab  Enter edit  Left/Right/Space change  s save  r revert  d defaults  Tab back";
-        self.draw_in(f, body, message, footer, hint);
+        self.draw_in(f, body, message, footer, hint, offers);
     }
 
-    fn draw_in(&mut self, f: &mut Frame, body: Rect, message: Rect, footer: Rect, keys: &str) {
+    fn draw_in(&mut self, f: &mut Frame, body: Rect, message: Rect, footer: Rect, keys: &str, offers: Option<&Offers>) {
         let tab = self.tab();
         let form = match &self.form {
             Ok(form) => form,
@@ -924,9 +953,13 @@ impl Settings {
         };
         let addon = self.addons.as_ref().and_then(|(names, list)| names.get(list.selected()?));
         let about = addon.and_then(|name| addon_hint(name)).map(|hint| Line::from(format!(" {hint}")).cyan());
-        f.render_widget(about.unwrap_or(note), message);
+        let field = selected.and_then(|i| self.rows[i].2).filter(|_| self.message.is_empty());
+        let chosen = field.and_then(|field| offers?.note(field.key, &form.values));
+        let chosen = chosen.map(|n| if n.warning { Line::from(format!(" {}", n.text)).yellow() } else { Line::from(format!(" {}", n.text)).green() });
+        f.render_widget(about.or(chosen).unwrap_or(note), message);
         let hint = match &self.editing {
             _ if self.addons.is_some() => " Up/Down select  Space tick  Enter done",
+            _ if self.versions.is_some() => " Up/Down PgUp/PgDn select  Enter choose  Esc cancel",
             Some(_) => " Type the value (separate list items with ;)  Enter accept  Esc cancel",
             None => keys,
         };
@@ -944,6 +977,14 @@ impl Settings {
             f.render_widget(Clear, area);
             let list_widget = List::new(items).block(block(" Addons ")).highlight_style(Style::new().reversed());
             f.render_stateful_widget(list_widget, area, list);
+        }
+        if let Some((versions, list)) = &mut self.versions {
+            let [area] = Layout::horizontal([Constraint::Max(34)]).flex(Flex::Center).areas(body);
+            let [area] = Layout::vertical([Constraint::Max(versions.len() as u16 + 2)]).flex(Flex::Center).areas(area);
+            f.render_widget(Clear, area);
+            let items = List::new(versions.iter().map(|v| format!(" {v}")));
+            let items = items.block(block(" Kubernetes versions ")).highlight_style(Style::new().reversed());
+            f.render_stateful_widget(items, area, list);
         }
     }
 }
@@ -1360,5 +1401,26 @@ mod tests {
         app.session.updated = true;
         assert!(screen(&mut app).contains("press u to restart"));
         assert!(app.on_key(KeyCode::Char('u')) && app.restart);
+    }
+
+    #[test]
+    fn kubernetes_is_chosen_from_published_versions() {
+        let mut app = Tui::new(Session::new(None));
+        app.session.offers = Some(crate::offers::tests::offers());
+        app.settings.form = Ok(Form::new(crate::config::Config::default()));
+        app.settings.open = true;
+        let row = |key: &str, app: &Tui| app.settings.rows.iter().position(|r| r.2.is_some_and(|f| f.key == key));
+        app.settings.list.select(row("kubernetes_version", &app));
+        assert!(screen(&mut app).contains("newer than 1.35.1"));
+        for key in [KeyCode::Enter, KeyCode::PageDown] {
+            app.on_key(key);
+        }
+        assert!(screen(&mut app).contains("1.37.2"));
+        app.on_key(KeyCode::Enter);
+        assert_eq!(app.settings.form.as_ref().unwrap().values["kubernetes_version"], "1.35.1");
+        app.settings.list.select(row("vm_image", &app));
+        assert!(screen(&mut app).contains("Will be used: minikube-v1.38.0-amd64.iso"));
+        app.on_key(KeyCode::Right);
+        assert!(screen(&mut app).contains("minikube-v1.38.1-mkctl.1-amd64.iso"));
     }
 }

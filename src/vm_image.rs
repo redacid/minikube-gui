@@ -6,7 +6,7 @@ use crate::settings::{file_path, file_url};
 use crate::tools::{Asset, Tool, fetch, parse, short};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const KINDS: &[&str] = &["standard", "patched", "own"];
 #[derive(Debug, PartialEq)]
@@ -46,7 +46,8 @@ pub fn prepare(cfg: &Config, r: &Runner) -> Result<String> {
     }
 }
 
-fn patched(r: &Runner) -> Result<String> {
+/// The version of the installed minikube and the patched image for it.
+pub fn find_patched() -> Result<(String, Asset)> {
     let minikube = Tool::Minikube.version_of(Path::new("minikube"))?;
     let version = parse(minikube.split('-').next().unwrap_or_default()).context("unexpected version of minikube")?;
     let list = fetch(concat!("https://api.github.com/repos/", env!("MKCTL_REPO"), "/releases?per_page=100"));
@@ -63,16 +64,25 @@ fn patched(r: &Runner) -> Result<String> {
             offered.join(", ")
         )
     })?;
+    Ok((minikube, image))
+}
+
+/// minikube looks here by the file name before it downloads, and does not verify images that are not its own.
+pub fn cache_file(image: &Asset) -> PathBuf {
+    ops::minikube_home().join("cache/iso/amd64").join(image.name())
+}
+
+fn patched(r: &Runner) -> Result<String> {
+    let (minikube, image) = find_patched()?;
     r.log(format!("Patched VM image for minikube {minikube}: {}", image.name()));
 
-    // minikube looks here by the file name before it downloads, and does not verify images that are not its own.
-    let dir = ops::minikube_home().join("cache/iso/amd64");
-    let file = dir.join(image.name());
+    let file = cache_file(&image);
     if file.exists() && image.is(&file)? {
         r.log(format!("Already downloaded to {}, the checksum is right", short(&file)));
         return Ok(image.url);
     }
-    std::fs::create_dir_all(&dir)?;
+    let dir = file.parent().context("the cache has a folder")?;
+    std::fs::create_dir_all(dir)?;
     let part = dir.join(format!("{}.{}.part", image.name(), std::process::id()));
     r.log("The image is large, this can take a few minutes");
     let result = image.download(r, &part).and_then(|()| Ok(std::fs::rename(&part, &file)?));
