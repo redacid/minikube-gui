@@ -1,4 +1,5 @@
 mod config;
+mod github;
 mod gui;
 mod images;
 mod info;
@@ -234,7 +235,11 @@ fn run(cli: Cli) -> Result<()> {
         },
         Cmd::Status => return print_status(&Config::load(cli.config.as_deref())?),
         Cmd::Config => {
-            print!("{}", toml::to_string(&Config::load(cli.config.as_deref())?)?);
+            let mut cfg = Config::load(cli.config.as_deref())?;
+            if !cfg.github_token.is_empty() {
+                cfg.github_token = "hidden".into();
+            }
+            print!("{}", toml::to_string(&cfg)?);
             return Ok(());
         }
         Cmd::Shell => {
@@ -324,6 +329,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Versions => return print_versions(&Config::load(cli.config.as_deref())?),
         Cmd::Install { list: true, .. } => return print_tools(&Config::load(cli.config.as_deref())?),
         Cmd::Update { check } => {
+            // Only for the token: broken settings must not stop an update that may repair them.
+            let _ = Config::load(cli.config.as_deref());
             let Some(new) = update::check()? else {
                 println!("mkctl {} is the newest version", update::CURRENT);
                 return Ok(());
@@ -437,6 +444,9 @@ fn print_tools(cfg: &Config) -> Result<()> {
             println!("  not installed");
         }
         print_by_minor(info.available.as_ref().map_err(|e| anyhow!("cannot list versions: {e}"))?);
+    }
+    if let Some((note, _)) = github::limit_note() {
+        println!("{note}\n");
     }
     println!("Folders searched for commands, the first match is used:");
     let dirs = tools::search_dirs();

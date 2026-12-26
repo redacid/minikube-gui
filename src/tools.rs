@@ -1,5 +1,6 @@
 //! kubectl, minikube and other programs for a cluster on this computer: what is installed, what can be, and installing it.
 use crate::config::Config;
+use crate::github;
 use crate::images::human_size;
 use crate::ops;
 use crate::run::{Runner, capture};
@@ -179,7 +180,8 @@ impl Tool {
                 ("https://api.github.com/repos/kubevirt/kubevirt/releases?per_page=40", "tag_name", "v", (0, 0, 0))
             }
         };
-        let mut list: Vec<Value> = serde_json::from_str(&fetch(url)?).context("reading the version list")?;
+        let read = |url: &str| url.strip_prefix("https://api.github.com/").map_or_else(|| fetch(url), github::get);
+        let mut list: Vec<Value> = serde_json::from_str(&read(url)?).context("reading the version list")?;
         match self {
             Self::K9s => list.retain(|r| Asset::find("derailed/k9s", r, K9S_FILE).is_some()),
             Self::Virtctl => list.retain(|r| Asset::find("kubevirt/kubevirt", r, VIRTCTL_FILE).is_some()),
@@ -214,7 +216,7 @@ const K9S_FILE: &str = "k9s_Linux_amd64.tar.gz";
 const VIRTCTL_FILE: &str = "-linux-amd64";
 
 fn github_asset(repo: &str, version: &str, file: &str) -> Result<Asset> {
-    let release = fetch(&format!("https://api.github.com/repos/{repo}/releases/tags/v{version}"))?;
+    let release = github::get(&format!("repos/{repo}/releases/tags/v{version}"))?;
     Asset::find(repo, &serde_json::from_str(&release)?, file).context("it has no file for Linux with a checksum")
 }
 

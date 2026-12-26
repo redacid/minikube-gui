@@ -1,6 +1,7 @@
 //! New versions of mkctl itself: finding, verifying and installing them.
+use crate::github;
 use crate::run::{Runner, capture};
-use crate::tools::{Asset, fetch, is_own, parse, short};
+use crate::tools::{Asset, is_own, parse, short};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,7 @@ pub fn installed_as() -> Result<Package> {
 
 /// The newest version, if it is newer than this one.
 pub fn check() -> Result<Option<Release>> {
-    let list = fetch(concat!("https://api.github.com/repos/", env!("MKCTL_REPO"), "/releases?per_page=100"));
+    let list = github::get(concat!("repos/", env!("MKCTL_REPO"), "/releases?per_page=100"));
     let list: Vec<Value> = serde_json::from_str(&list.context("cannot check for a new version of mkctl")?)?;
     Ok(newest(&list, CURRENT))
 }

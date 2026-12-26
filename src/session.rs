@@ -83,6 +83,10 @@ impl Session {
         let path = self.save_path()?;
         let cfg = form.to_config().map_err(|e| format!("{e:#}"))?;
         cfg.save(&path).map_err(|e| format!("{e:#}"))?;
+        if form.is_changed("github_token") {
+            crate::github::set_token(&cfg.github_token);
+            self.with_new_token();
+        }
         // Switched on just now: do not wait for the next hour.
         if self.update.is_none() {
             self.update_at = None;
@@ -130,6 +134,17 @@ impl Session {
         std::thread::spawn(move || {
             let _ = tx.send(Event::Offers(Offers::read()));
         });
+    }
+
+    /// Asks again what GitHub may have refused before.
+    fn with_new_token(&mut self) {
+        self.retry_offers();
+        if self.tools.is_some() {
+            self.load_tools();
+        }
+        if matches!(self.update, Some(Err(_))) {
+            self.check_update(false);
+        }
     }
 
     /// Tries again what could not be read, for when the settings are opened.

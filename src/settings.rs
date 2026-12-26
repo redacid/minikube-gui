@@ -37,6 +37,8 @@ pub enum Kind {
     Addons,
     /// A folder, typed or picked from the ones searched for commands.
     InstallDir,
+    /// Text that is not shown.
+    Secret,
     /// One of the published versions, see `offers`.
     KubernetesVersion,
     /// `StorageClass` items as JSON.
@@ -187,6 +189,7 @@ pub const GROUPS: &[Group] = &[
     Group { title: "Application", color: TEAL, fields: &[
         f("install_dir", "Install tools into", "/usr/local/bin", InstallDir),
         f("check_updates", "Look for new versions of mkctl at the start and every hour", "", Switch(true)),
+        f("github_token", "GitHub token, for more requests an hour", "not set, 60 requests an hour", Secret),
     ] },
 ];
 

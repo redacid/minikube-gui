@@ -1,9 +1,10 @@
 //! The image the VMs start from: the one of minikube, the patched one from our releases, or a file of the user.
 use crate::config::Config;
+use crate::github;
 use crate::ops::{self, NO_VM};
 use crate::run::Runner;
 use crate::settings::{file_path, file_url};
-use crate::tools::{Asset, Tool, fetch, parse, short};
+use crate::tools::{Asset, Tool, parse, short};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ pub fn prepare(cfg: &Config, r: &Runner) -> Result<String> {
 pub fn find_patched() -> Result<(String, Asset)> {
     let minikube = Tool::Minikube.version_of(Path::new("minikube"))?;
     let version = parse(minikube.split('-').next().unwrap_or_default()).context("unexpected version of minikube")?;
-    let list = fetch(concat!("https://api.github.com/repos/", env!("MKCTL_REPO"), "/releases?per_page=100"));
+    let list = github::get(concat!("repos/", env!("MKCTL_REPO"), "/releases?per_page=100"));
     let list: Vec<Value> = serde_json::from_str(&list.context("cannot list the patched VM images")?)?;
     let images: Vec<_> = list.iter().filter_map(Patched::from_release).collect();
     let mut offered: Vec<_> = images.iter().map(|i| i.version).collect();

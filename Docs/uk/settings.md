@@ -233,3 +233,16 @@ provisioner = "k8s.io/minikube-hostpath"
 |---|---|---|---|
 | Install tools into | `install_dir` | `/usr/local/bin` | Повний шлях або шлях, що починається з `~/`. Дивіться [Яка копія використовується](tools.md#яка-копія-використовується) |
 | Look for new versions of mkctl at the start and every hour | `check_updates` | увімкнено | Питає в GitHub список релізів; само нічого не встановлюється. Дивіться [Оновлення](start.md#оновити-та-видалити-mkctl) |
+| GitHub token, for more requests an hour | `github_token` | | Дивіться [Токен GitHub](#токен-github) |
+
+### Токен GitHub
+
+`mkctl` питає в GitHub списки версій і релізів. Без токена GitHub відповідає на 60 запитів за годину з однієї зовнішньої
+IP-адреси, тож в офісі вони спільні на всіх. Коли запити вичерпано, `mkctl` каже про це та коли вони відновляться.
+
+З токеном будь-якого облікового запису GitHub запитів 5000 на годину. Створіть його на сторінці
+[github.com/settings/personal-access-tokens](https://github.com/settings/personal-access-tokens/new) і не давайте йому жодних
+прав: усе, що читає `mkctl`, публічне. Біля поля видно, скільки запитів лишилося.
+
+Токен зберігається у файлі налаштувань, який можете читати лише ви, і надсилається тільки на `api.github.com`. Команда
+`mkctl config` його не показує.

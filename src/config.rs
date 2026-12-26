@@ -41,6 +41,8 @@ pub struct Config {
     pub install_dir: String,
     /// Look for a new version of mkctl at the start of the window or the text interface, and every hour.
     pub check_updates: bool,
+    /// For more requests to GitHub than it allows without one. A secret: never print it.
+    pub github_token: String,
     pub storage_classes: Vec<StorageClass>,
     /// Install Longhorn as a part of `deploy`.
     pub longhorn: bool,
@@ -83,6 +85,7 @@ impl Default for Config {
             token_file: "sa-token.txt".into(),
             install_dir: "/usr/local/bin".into(),
             check_updates: true,
+            github_token: String::new(),
             storage_classes: storage::defaults(),
             longhorn: false,
             longhorn_version: longhorn::VERSION.into(),
@@ -108,9 +111,14 @@ impl Config {
     /// it may come from someone else, and the settings choose the VM image and the programs to run.
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let path = explicit.map(Path::to_path_buf).or_else(|| user_path().filter(|p| p.exists()));
-        let Some(path) = path else { return Ok(Self::default()) };
+        let Some(path) = path else {
+            crate::github::set_token("");
+            return Ok(Self::default());
+        };
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", crate::tools::short(&path)))?;
-        Self::parse(&text).with_context(|| format!("in {}", crate::tools::short(&path)))
+        let cfg = Self::parse(&text).with_context(|| format!("in {}", crate::tools::short(&path)))?;
+        crate::github::set_token(&cfg.github_token);
+        Ok(cfg)
     }
 
     /// Where `save` writes: the explicit path, or the user's own settings.
@@ -125,7 +133,7 @@ impl Config {
                 std::fs::create_dir_all(dir)?;
             }
             // Written aside and renamed, so a failure cannot leave half a file. Private, because
-            // docker-env may hold proxy credentials.
+            // docker-env may hold proxy credentials, and there may be a token.
             let tmp = path.with_extension("toml.tmp");
             let _ = std::fs::remove_file(&tmp);
             let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
@@ -153,6 +161,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         ensure!(is_dns_name(&self.profile), "invalid profile name {:?}", self.profile);
         ensure!(is_dns_name(&self.service_account), "invalid service account name {:?}", self.service_account);
+        ensure!(crate::github::is_token(&self.github_token), "a GitHub token has only letters, digits and _");
         ensure!(is_dns_name(&self.kubernetes_version), "invalid Kubernetes version {:?}", self.kubernetes_version);
         ensure!(self.cpus > 0 && self.disk_gb > 0, "CPUs and disk size must be above zero");
         let unit = self.memory.trim_start_matches(|c: char| c.is_ascii_digit());

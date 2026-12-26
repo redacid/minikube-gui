@@ -55,6 +55,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; versions of kubectl, minikube, helm, k9s and virtctl; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
+| `src/github.rs` | Requests to the API of GitHub: the token from the settings, the limit and what to say about it |
 | `src/offers.rs` | What a new cluster can be made of: published Kubernetes versions, and the VM image behind each choice |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
 | `packaging/` | deb script, rpm spec, menu entry, logo: `icon.svg`, and `icon.png` made from it with `inkscape packaging/icon.svg -w 256 -h 256 -o packaging/icon.png` |
@@ -125,6 +126,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - The number in the name of the standard VM image can differ from the version of minikube, so `offers.rs` reads it from `minikube start --help`.
 - Files of a release are found by the ends of their names in `update.rs`. Installed copies cannot be changed: keep the names.
 - After an update the running program is still the old one, and its own path ends in ` (deleted)`. Use `update::exe`.
+- Ask `api.github.com` only through `github::get`: it adds the token and explains a used up limit. Never print the token.
 - `PATH` of a program started from a menu can differ from the one in a terminal.
 - Icons of buttons are characters of the fonts bundled with egui, which have only some. A test in `gui.rs` finds missing ones.
 - eframe and egui 0.38 differ from most examples online: `App::logic` and `App::ui`, and panels are shown inside a `Ui`.

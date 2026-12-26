@@ -215,3 +215,16 @@ Only for the driver `ssh`, except the last one.
 |---|---|---|---|
 | Install tools into | `install_dir` | `/usr/local/bin` | A full path or one that starts with `~/`. See [Which copy is used](tools.md#which-copy-is-used) |
 | Look for new versions of mkctl at the start and every hour | `check_updates` | on | Asks GitHub for the list of releases, nothing is installed by itself. See [Update](start.md#update-and-remove-mkctl) |
+| GitHub token, for more requests an hour | `github_token` | | See [GitHub token](#github-token) |
+
+### GitHub token
+
+`mkctl` asks GitHub for lists of versions and releases. Without a token GitHub answers 60 requests an hour, counted for your
+public IP address, so in an office all of you share them. When they are used up, `mkctl` says so and when they renew.
+
+With a token of any GitHub account there are 5000 requests an hour. Create one on
+[github.com/settings/personal-access-tokens](https://github.com/settings/personal-access-tokens/new) and give it no
+permissions: everything `mkctl` reads is public. The field shows how many requests are left.
+
+The token is kept in the settings file, which only you can read, and is sent only to `api.github.com`. `mkctl config` does not
+print it.

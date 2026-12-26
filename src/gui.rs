@@ -1,3 +1,4 @@
+use crate::github;
 use crate::images::{NoImages, human_size};
 use crate::info::Section;
 use crate::nodes::{self, NewNodes, Node};
@@ -1063,6 +1064,11 @@ fn setting_fields(
                 browse |= input(col, field, value, changed, color, offers);
             }
         });
+        if pair.iter().any(|f| f.key == "github_token")
+            && let Some((text, used_up)) = github::limit_note()
+        {
+            ui.colored_label(if used_up { WARN } else { MUTED }, text);
+        }
         // Under both fields, as they choose the image together.
         if let Some(field) = pair.iter().find(|f| ["vm_image", "kubernetes_version"].contains(&f.key)) {
             match offers {
@@ -1180,6 +1186,7 @@ fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: C
         }
         _ => {
             let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
+            let text = text.password(field.kind == Kind::Secret);
             ui.add(text.desired_width(width)).labelled_by(label.id);
         }
     }

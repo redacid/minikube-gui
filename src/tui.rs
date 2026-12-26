@@ -1,3 +1,4 @@
+use crate::github;
 use crate::images::{Images, NoImages, human_size};
 use crate::nodes::{NewNodes, Node, can_add_control_plane};
 use crate::offers::Offers;
@@ -884,6 +885,7 @@ impl Settings {
                 Kind::Choice(options) => cycle(value, options, key == KeyCode::Left),
                 Kind::Suggest(options) if key != KeyCode::Enter => cycle(value, options, key == KeyCode::Left),
                 _ if matches!(key, KeyCode::Left | KeyCode::Right) => {}
+                Kind::Secret => self.editing = Some(String::new()),
                 _ => self.editing = Some(value.replace('\n', LIST_SEPARATOR)),
             },
             _ => {}
@@ -923,6 +925,8 @@ impl Settings {
             let mark = if form.is_changed(field.key) { "•" } else { " " };
             let value = &form.values[field.key];
             let shown = match (&self.editing, field.kind) {
+                (Some(text), Kind::Secret) if selected == Some(i) => Span::from(format!("{}█", "•".repeat(text.chars().count()))).bold(),
+                (_, Kind::Secret) if !value.is_empty() => "set, hidden".into(),
                 (Some(text), _) if selected == Some(i) => Span::from(format!("{text}█")).bold(),
                 (_, Kind::Switch(_)) if value == "true" => "on".fg(rgb(*color)),
                 (_, Kind::Switch(_)) => "off".dim(),
@@ -961,7 +965,9 @@ impl Settings {
         let field = selected.and_then(|i| self.rows[i].2).filter(|_| self.message.is_empty());
         let chosen = field.and_then(|field| offers?.note(field.key, &form.values));
         let chosen = chosen.map(|n| if n.warning { Line::from(format!(" {}", n.text)).yellow() } else { Line::from(format!(" {}", n.text)).green() });
-        f.render_widget(about.or(chosen).unwrap_or(note), message);
+        let token = field.filter(|f| f.kind == Kind::Secret).and_then(|_| github::limit_note());
+        let token = token.map(|(text, used_up)| if used_up { Line::from(format!(" {text}")).yellow() } else { Line::from(format!(" {text}")).dim() });
+        f.render_widget(about.or(chosen).or(token).unwrap_or(note), message);
         let hint = match &self.editing {
             _ if self.addons.is_some() => " Up/Down select  Space tick  Enter done",
             _ if self.versions.is_some() => " Up/Down PgUp/PgDn select  Enter choose  Esc cancel",

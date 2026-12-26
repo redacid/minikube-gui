@@ -15,6 +15,7 @@ program that failed; the commands `mkctl` runs are in it too, on lines that begi
 | It stopped after the VM was up | [Run the remaining steps](cluster.md#when-a-deploy-stops-halfway) |
 | New CPU, memory or version settings have no effect | They are used for a new cluster: `mkctl destroy`, `mkctl deploy` |
 | `minikube` or `kubectl` is not found | `mkctl install`. If they are installed: [Which copy is used](tools.md#which-copy-is-used) |
+| "the GitHub limit of 60 requests an hour is used up" | Wait as long as it says, or [add a token](settings.md#github-token) |
 
 ## Names and the browser
 
