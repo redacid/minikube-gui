@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2026-12-26
+
+### Added
+
+- Add a GitHub token to the settings, and say when the limit of GitHub is used up and when it renews
+- Add an AI assistant: Claude Code, Codex or an API looks into the cluster and proposes commands, and you decide on every change
+
 ## 0.2.1 - 2026-12-26
 
 ### Added
