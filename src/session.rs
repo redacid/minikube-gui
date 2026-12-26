@@ -85,7 +85,7 @@ impl Session {
         self.images_loading = true;
         let (tx, cfg) = (self.tx.clone(), self.config());
         std::thread::spawn(move || {
-            let list = cfg.and_then(|c| images::list(&c).map_err(|e| format!("{e:#}")));
+            let list = cfg.map(|c| images::list(&c));
             let _ = tx.send(Event::Images(list));
         });
     }

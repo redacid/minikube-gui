@@ -122,6 +122,9 @@ impl Action {
 
 pub fn execute(action: Action, cfg: &Config, r: &Runner) -> Result<()> {
     let p = cfg.profile.as_str();
+    if let Action::ImagePull(_) | Action::ImageLoad(_) | Action::ImageLoadArchive(_) | Action::ImageRemove(_) = action {
+        ensure_running(cfg)?;
+    }
     match action {
         Action::Deploy => deploy(cfg, r),
         Action::Start => {
@@ -414,6 +417,22 @@ fn vm_status(profile: &str) -> Vec<Value> {
         }
         node => vec![node],
     }
+}
+
+/// Why nothing can be asked of the cluster now, in words for the user. `None` while it runs.
+pub fn down(cfg: &Config) -> Option<String> {
+    let p = &cfg.profile;
+    if profile_config(p).is_none() {
+        return Some(format!("There is no cluster \"{p}\" yet: deploy it first."));
+    }
+    let vms = vm_status(p);
+    let state = |key: &str| vms.first().and_then(|v| v[key].as_str()).unwrap_or("Unknown");
+    let stopped = ["Host", "APIServer"].into_iter().any(|key| state(key) != "Running");
+    stopped.then(|| format!("The cluster \"{p}\" is not running: start it first."))
+}
+
+pub fn ensure_running(cfg: &Config) -> Result<()> {
+    down(cfg).map_or(Ok(()), |why| Err(anyhow::Error::msg(why)))
 }
 
 fn host_state(profile: &str) -> String {

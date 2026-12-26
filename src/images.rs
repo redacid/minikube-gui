@@ -1,5 +1,6 @@
 //! Container images inside the cluster and on this host.
 use crate::config::Config;
+use crate::ops;
 use crate::run::{Runner, capture};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -35,13 +36,24 @@ pub struct HostImage {
 }
 
 pub struct Images {
-    pub cluster: Vec<Image>,
+    /// `Err` says why there are none: the cluster is down, or something failed.
+    pub cluster: Result<Vec<Image>, NoImages>,
     /// Images of the local Docker, or why they cannot be listed.
     pub host: Result<Vec<HostImage>, String>,
 }
 
-pub fn list(cfg: &Config) -> Result<Images> {
-    Ok(Images { cluster: cluster_images(cfg)?, host: host_images().map_err(|e| format!("{e:#}")) })
+pub enum NoImages {
+    /// Not a failure: the cluster is stopped or not created yet.
+    Down(String),
+    Failed(String),
+}
+
+pub fn list(cfg: &Config) -> Images {
+    let cluster = match ops::down(cfg) {
+        Some(why) => Err(NoImages::Down(why)),
+        None => read(cfg).map_err(|e| NoImages::Failed(format!("{e:#}"))),
+    };
+    Images { cluster, host: host_images().map_err(|e| format!("{e:#}")) }
 }
 
 fn bare_id(id: &str) -> &str {
@@ -114,6 +126,11 @@ fn parse_images(images: &str, objects: &str) -> Result<Vec<Image>> {
 }
 
 pub fn cluster_images(cfg: &Config) -> Result<Vec<Image>> {
+    ops::ensure_running(cfg)?;
+    read(cfg)
+}
+
+fn read(cfg: &Config) -> Result<Vec<Image>> {
     let images = capture("minikube", &["-p", &cfg.profile, "image", "ls", "--format", "json"])?;
     let kinds = "pods,deployments,statefulsets,daemonsets,jobs,cronjobs";
     let objects = capture("kubectl", &["--context", &cfg.profile, "get", kinds, "-A", "-o", "json"])?;
@@ -141,7 +158,7 @@ fn check_reference(reference: &str) -> Result<()> {
 
 /// minikube can report success although an image did not arrive, so look for it.
 fn ensure_present(cfg: &Config, references: &[String]) -> Result<()> {
-    let now = cluster_images(cfg)?;
+    let now = read(cfg)?;
     let missing: Vec<_> = references.iter().filter(|r| !now.iter().any(|i| i.matches(r))).cloned().collect();
     ensure!(missing.is_empty(), "not in the cluster after the operation: {}", missing.join(", "));
     Ok(())
@@ -172,7 +189,7 @@ pub fn load_archive(cfg: &Config, r: &Runner, path: &Path) -> Result<()> {
 
 pub fn remove(cfg: &Config, r: &Runner, images: &[Image]) -> Result<()> {
     // Use may have changed since the list was shown.
-    let now = cluster_images(cfg)?;
+    let now = read(cfg)?;
     let mut kept = vec![];
     for image in images {
         match now.iter().find(|i| i.id == image.id) {

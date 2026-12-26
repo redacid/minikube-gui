@@ -1,4 +1,4 @@
-use crate::images::human_size;
+use crate::images::{NoImages, human_size};
 use crate::info::Section;
 use crate::nodes::{self, NewNodes, Node};
 use crate::ops::{Action, MENU, Status};
@@ -533,8 +533,20 @@ impl Gui {
                 }
                 Some(Ok(images)) => images,
             };
+            // Everything here but the lists needs a running cluster.
+            let idle = idle && images.cluster.is_ok();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
+                if let Err(why) = &images.cluster {
+                    let (color, text) = match why {
+                        NoImages::Down(why) => (WARN, why),
+                        NoImages::Failed(e) => (ERROR, e),
+                    };
+                    card(ui, color, |ui| {
+                        ui.label(text);
+                        ui.colored_label(MUTED, "Until then only the images on this host are shown.");
+                    });
+                }
                 ui.columns(2, |cols| {
                     let color = rgb(settings::CYAN);
                     card(&mut cols[0], color, |ui| {
@@ -579,13 +591,14 @@ impl Gui {
                     }
                 });
 
+                let Ok(cluster) = &images.cluster else { return };
                 let color = rgb(settings::BLUE);
                 card(ui, color, |ui| {
-                    let unused = || images.cluster.iter().filter(|i| !i.used);
+                    let unused = || cluster.iter().filter(|i| !i.used);
                     let chosen: Vec<_> = unused().filter(|i| picks.cluster.contains(&i.id)).cloned().collect();
-                    let total = human_size(images.cluster.iter().map(|i| i.size).sum());
+                    let total = human_size(cluster.iter().map(|i| i.size).sum());
                     ui.horizontal(|ui| {
-                        let title = format!("In the cluster: {} images, {total}", images.cluster.len());
+                        let title = format!("In the cluster: {} images, {total}", cluster.len());
                         ui.label(RichText::new(title).color(color).strong().size(15.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let label = format!("Delete selected ({})", chosen.len());
@@ -597,7 +610,7 @@ impl Gui {
                             }
                         });
                     });
-                    for i in &images.cluster {
+                    for i in cluster {
                         image_row(ui, &mut picks.cluster, &i.id, i.name(), &human_size(i.size), Some(i.used));
                     }
                 });

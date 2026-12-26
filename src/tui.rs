@@ -1,4 +1,4 @@
-use crate::images::human_size;
+use crate::images::{Images, NoImages, human_size};
 use crate::nodes::{NewNodes, Node, can_add_control_plane};
 use crate::ops::{Action, MENU, Status};
 use crate::plan;
@@ -611,7 +611,7 @@ struct Entry {
 impl ImagePage {
     fn entries(session: &Session) -> Vec<Entry> {
         let Some(Ok(images)) = &session.images else { return vec![] };
-        let cluster = images.cluster.iter().map(|i| Entry {
+        let cluster = images.cluster.iter().flatten().map(|i| Entry {
             key: i.id.clone(),
             name: i.name().to_string(),
             note: format!("{:>10}  {}", human_size(i.size), if i.used { "used" } else { "unused" }),
@@ -651,7 +651,8 @@ impl ImagePage {
         let entries = Self::entries(session);
         let last = entries.len().saturating_sub(1);
         self.cursor = self.cursor.min(last);
-        let idle = session.running.is_none();
+        // Everything else here changes the cluster.
+        let idle = session.running.is_none() && matches!(&session.images, Some(Ok(i)) if i.cluster.is_ok());
         match key {
             KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => self.open = false,
             KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1).min(last),
@@ -677,7 +678,7 @@ impl ImagePage {
             KeyCode::Char('d') if idle => {
                 let Some(Ok(images)) = &session.images else { return None };
                 let list: Vec<_> =
-                    images.cluster.iter().filter(|i| !i.used && self.picked.contains(&i.id)).cloned().collect();
+                    images.cluster.iter().flatten().filter(|i| !i.used && self.picked.contains(&i.id)).cloned().collect();
                 return (!list.is_empty()).then_some(Action::ImageRemove(list));
             }
             _ => {}
@@ -708,14 +709,16 @@ impl ImagePage {
         let title = if session.images_loading { " Images (loading) " } else { " Images " };
         let list = List::new(items).block(block(title)).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)));
         f.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(row)));
-        let note = match (&self.typing, &session.images) {
+        let text = match (&self.typing, &session.images) {
             (Some((true, text)), _) => Line::from(format!(" Archive path: {text}█")).bold(),
             (Some((false, text)), _) => Line::from(format!(" Image to pull: {text}█")).bold(),
             (_, Some(Err(e))) => Line::from(format!(" {e}")).red(),
+            (_, Some(Ok(Images { cluster: Err(NoImages::Down(why)), .. }))) => note(format!(" {why}")),
+            (_, Some(Ok(Images { cluster: Err(NoImages::Failed(e)), .. }))) => Line::from(format!(" {e}")).red(),
             (_, Some(Ok(i))) if i.host.is_err() => Line::from(" Docker images on this host are not available").yellow(),
             _ => Line::default(),
         };
-        f.render_widget(note, message);
+        f.render_widget(text, message);
         let hint = " Space select  u select unused  d delete  l load from host  p pull  a archive  r refresh  Tab back";
         f.render_widget(Line::from(hint).dim(), footer);
     }
@@ -1261,7 +1264,7 @@ mod tests {
             used,
         };
         app.session.images = Some(Ok(Images {
-            cluster: vec![image("old", false), image("busy", true)],
+            cluster: Ok(vec![image("old", false), image("busy", true)]),
             host: Ok(vec![HostImage { name: "local/app:dev".into(), size: "9MB".into() }]),
         }));
         app.images.open = true;
@@ -1278,6 +1281,23 @@ mod tests {
         assert!(screen(&mut app).contains("Delete 1 images"));
         app.on_key(KeyCode::Char('n'));
         assert!(app.confirm.is_none() && app.session.running.is_none());
+    }
+
+    #[test]
+    fn a_stopped_cluster_leaves_the_host_images() {
+        let mut app = Tui::new(Session::new(None));
+        app.session.images = Some(Ok(Images {
+            cluster: Err(NoImages::Down("not running: start it first".into())),
+            host: Ok(vec![HostImage { name: "local/app:dev".into(), size: "9MB".into() }]),
+        }));
+        app.images.open = true;
+        app.on_key(KeyCode::Char(' '));
+        let s = screen(&mut app);
+        assert!(s.contains("start it first") && s.contains("[x] local/app:dev"), "{s}");
+        for key in ['l', 'd', 'p', 'a'] {
+            app.on_key(KeyCode::Char(key));
+            assert!(app.confirm.is_none() && app.images.typing.is_none() && app.session.running.is_none());
+        }
     }
 
     #[test]
