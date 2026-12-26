@@ -835,12 +835,21 @@ impl Gui {
         let pink = rgb(settings::PINK);
         let busy = self.session.assistant.busy();
         let bar = Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(18, 12));
-        egui::Panel::bottom("question").resizable(false).frame(bar).show(ui, |ui| {
-            ui.horizontal(|ui| {
+        // The upper edge can be dragged. The limit leaves room for the conversation in a small window.
+        let highest = (ui.available_height() * 0.6).max(110.0);
+        let panel = egui::Panel::bottom("question").resizable(true).default_size(110.0).size_range(66.0..=highest);
+        panel.frame(bar).show(ui, |ui| {
+            let height = ui.available_height();
+            ui.horizontal_top(|ui| {
                 let enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
                 let hint = "Ask, or say what to do. Shift+Enter for a new line";
-                let text = egui::TextEdit::multiline(&mut self.question).hint_text(hint).desired_rows(2).return_key(enter);
-                let input = ui.add(text.margin(Margin::symmetric(10, 7)).desired_width(ui.available_width() - 110.0));
+                let size = egui::vec2(ui.available_width() - 110.0, height);
+                let area = egui::ScrollArea::vertical().id_salt("question text").max_width(size.x).max_height(height);
+                let input = area.min_scrolled_height(height).show(ui, |ui| {
+                    let text = egui::TextEdit::multiline(&mut self.question).hint_text(hint).desired_rows(1).return_key(enter);
+                    ui.add(text.margin(Margin::symmetric(10, 7)).desired_width(size.x).min_size(size))
+                });
+                let input = input.inner;
                 let send = input.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                 if busy {
                     if ui.add(icon_button("⏹", ERROR, "Stop")).clicked() {

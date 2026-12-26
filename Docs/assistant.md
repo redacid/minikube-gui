@@ -12,6 +12,8 @@ mkctl ask                                             # a conversation
 mkctl ask "Why does the pod web not start?"           # one request
 ```
 
+In the window, `Enter` sends the request and `Shift+Enter` starts a new line. Drag the line above the field to make it taller.
+
 More examples:
 
 - Install PostgreSQL with a 5 GB volume into the namespace shop
