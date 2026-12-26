@@ -7,6 +7,7 @@ use crate::longhorn;
 use crate::nodes::{self, NewNodes, Node};
 use crate::run::{Runner, capture};
 use crate::storage;
+use crate::update::{self, Release};
 use crate::vm_image;
 use crate::tools::{self, Tool};
 use crate::settings::{BLUE, CYAN, GREEN, ORANGE, PINK, PURPLE, RED, Rgb, SLATE, TEAL, YELLOW};
@@ -41,6 +42,8 @@ pub enum Action {
     DiskExtend { size_gb: Option<u64>, backup: bool },
     /// Versions are numbers or `latest`.
     InstallTools(Vec<(Tool, String)>),
+    /// Replaces mkctl itself.
+    Update(Release),
     ImagePull(String),
     /// Copies images from the local Docker.
     ImageLoad(Vec<String>),
@@ -91,6 +94,7 @@ impl Action {
             Self::ApiCheck => "Check API with token",
             Self::DiskExtend { .. } => "Extend VM disk",
             Self::InstallTools(_) => "Install tools",
+            Self::Update(_) => "Update mkctl",
             Self::ImagePull(_) => "Pull image",
             Self::ImageLoad(_) => "Load images from Docker",
             Self::ImageLoadArchive(_) => "Load image archive",
@@ -114,6 +118,7 @@ impl Action {
             Self::ServiceAccount => ("🔑", "◇", YELLOW),
             Self::ApiCheck => ("✔", "✔", GREEN),
             Self::DiskExtend { .. } => ("💽", "↑", PURPLE),
+            Self::Update(_) => ("⬆", "↑", GREEN),
             Self::InstallTools(_) | Self::ImagePull(_) => ("⬇", "↓", CYAN),
             Self::ImageLoad(_) => ("📥", "↓", ORANGE),
             Self::ImageLoadArchive(_) => ("📦", "↓", PURPLE),
@@ -184,6 +189,7 @@ pub fn execute(action: Action, cfg: &Config, r: &Runner) -> Result<()> {
         Action::ApiCheck => api_check(cfg, r),
         Action::DiskExtend { size_gb, backup } => disk_extend(cfg, r, size_gb.unwrap_or(cfg.disk_gb), backup),
         Action::InstallTools(wanted) => tools::install(cfg, r, &wanted),
+        Action::Update(release) => update::install(r, &release),
         Action::ImagePull(reference) => images::pull(cfg, r, &reference),
         Action::ImageLoad(references) => images::load(cfg, r, &references),
         Action::ImageLoadArchive(path) => images::load_archive(cfg, r, &path),
@@ -193,7 +199,7 @@ pub fn execute(action: Action, cfg: &Config, r: &Runner) -> Result<()> {
 
 /// Re-runs this binary as root for one hidden `root` subcommand, so there is one password prompt.
 fn root_helper(r: &Runner, args: &[String]) -> Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = update::exe()?;
     let mut all = vec!["root".to_string()];
     all.extend_from_slice(args);
     r.run_root(exe.to_str().context("executable path is not UTF-8")?, &all)

@@ -6,6 +6,7 @@ use crate::session::{LineKind, Session, line_kind};
 use crate::settings::{Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
 use crate::storage::{self, FIELDS, TEMPLATES};
 use crate::tools::{self, ToolInfo};
+use crate::update;
 use std::collections::HashSet;
 use anyhow::Result;
 use ratatui::Frame;
@@ -14,6 +15,7 @@ use ratatui::layout::{Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -37,6 +39,8 @@ struct Tui {
     tools: Option<ToolPage>,
     /// Show cluster details instead of the output, scrolled down by this many lines.
     details: Option<usize>,
+    /// Quit to start the new version.
+    restart: bool,
 }
 
 /// The plan of an action before it runs, with the settings it uses.
@@ -92,7 +96,7 @@ struct ClassPage {
 
 pub fn run(config: Option<PathBuf>) -> Result<()> {
     let mut app = Tui::new(Session::new(config));
-    ratatui::run(|terminal| {
+    ratatui::run(|terminal| -> Result<()> {
         loop {
             app.session.poll();
             terminal.draw(|f| app.draw(f))?;
@@ -103,7 +107,9 @@ pub fn run(config: Option<PathBuf>) -> Result<()> {
                 return Ok(());
             }
         }
-    })
+    })?;
+    // Only now is the terminal back in its normal state.
+    if app.restart { Err(update::restart()?.exec().into()) } else { Ok(()) }
 }
 
 fn rgb((r, g, b): Rgb) -> Color {
@@ -156,7 +162,7 @@ impl Tui {
         let all = GROUPS.iter().flat_map(|g| std::iter::once((g.title, g.color, None)).chain(fields(g)));
         let settings = Settings::new(session.form(), all.collect());
         let list = ListState::default().with_selected(Some(1));
-        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, details: Some(0) }
+        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, details: Some(0), restart: false }
     }
 
     /// Returns true to quit.
@@ -207,6 +213,19 @@ impl Tui {
                 self.tools = Some(ToolPage::default());
                 self.session.load_tools();
             }
+            KeyCode::Char('u') if self.session.updated => {
+                self.restart = self.session.running.is_none();
+                return self.restart;
+            }
+            KeyCode::Char('u') => match self.session.new_version().cloned() {
+                Some(new) if self.session.running.is_none() => self.request(Action::Update(new)),
+                Some(_) => {}
+                None => {
+                    // The answer appears in the output.
+                    self.details = None;
+                    self.session.check_update(true);
+                }
+            },
             KeyCode::Char('o') => self.details = if self.details.is_some() { None } else { Some(0) },
             KeyCode::Down | KeyCode::Char('j') => select(&mut self.list, &self.rows, 1),
             KeyCode::Up | KeyCode::Char('k') => select(&mut self.list, &self.rows, self.rows.len() - 1),
@@ -367,7 +386,16 @@ impl Tui {
         });
         let list = List::new(items).block(block(" mkctl ")).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)).bold());
         f.render_stateful_widget(list, menu, &mut self.list);
-        f.render_widget(Paragraph::new(status).block(block(" Status ")), top);
+        let news = if self.session.updated {
+            Some(" The new version of mkctl is installed: press u to restart ".to_string())
+        } else {
+            self.session.new_version().map(|new| format!(" mkctl {} is available: press u to update ", new.version))
+        };
+        let mut frame = block(" Status ");
+        if let Some(news) = news {
+            frame = frame.title_bottom(Line::from(news).green().bold().right_aligned());
+        }
+        f.render_widget(Paragraph::new(status).block(frame), top);
         match self.details {
             None => self.draw_log(f, log),
             Some(scroll) => {
@@ -378,7 +406,7 @@ impl Tui {
 
         let hint = match &self.session.running {
             Some(a) => format!(" Running: {}...  PgUp/PgDn scroll", a.title()),
-            None => " Up/Down select  Enter run  Tab settings  n nodes  i images  t tools  o details/output  PgUp/PgDn scroll  q quit".into(),
+            None => " ↑↓ select  Enter run  Tab settings  n nodes  i images  t tools  u update  o details/output  PgUp/PgDn scroll  q quit".into(),
         };
         f.render_widget(Line::from(hint).dim(), footer);
         self.draw_confirm(f);
@@ -1319,5 +1347,18 @@ mod tests {
         app.on_key(KeyCode::Enter);
         let cfg = app.settings.form.as_ref().unwrap().to_config().unwrap();
         assert!(cfg.addons.contains(&"dashboard".to_string()) && !cfg.addons.contains(&"registry".to_string()));
+    }
+
+    #[test]
+    fn a_new_version_is_offered_and_then_the_restart() {
+        let mut app = Tui::new(Session::new(None));
+        app.session.update = Some(Ok(Some(update::tests::release("9.9.9"))));
+        assert!(screen(&mut app).contains("mkctl 9.9.9 is available: press u"));
+        assert!(!app.on_key(KeyCode::Char('u')));
+        assert!(app.review.is_some());
+        app.on_key(KeyCode::Esc);
+        app.session.updated = true;
+        assert!(screen(&mut app).contains("press u to restart"));
+        assert!(app.on_key(KeyCode::Char('u')) && app.restart);
     }
 }

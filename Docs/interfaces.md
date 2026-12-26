@@ -58,6 +58,7 @@ The last line always shows the keys that work now. `j` and `k` move like the arr
 | `Tab` | Settings |
 | `n`, `i`, `t` | Nodes, images, tools |
 | `o` | Switch between details of the cluster and the output |
+| `u` | Check for a new version of `mkctl`, install it, and restart |
 | `PgUp` `PgDn` | Scroll |
 | `q`, `Esc` | Quit. Does nothing while an action is running |
 

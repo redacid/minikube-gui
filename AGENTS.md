@@ -8,9 +8,9 @@ This file says how the code is built and what must not break.
 The commands act on the developer's real cluster and computer.
 
 - Do not run these without being asked: `deploy`, `start`, `stop`, `destroy`, `node add`, `node remove`, `addons`,
-  `storage`, `metrics`, `dns`, `token`, `disk-extend`, `install`, and `image` with anything but `list`. The same goes for
+  `storage`, `metrics`, `dns`, `token`, `disk-extend`, `install`, `update`, and `image` with anything but `list`. The same goes for
   `minikube` and `kubectl` commands that change something.
-- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `--help`.
+- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `update --check`, `--help`.
 - To test cluster changes, use a separate profile through `--config FILE`, and delete it afterwards. Compare
   `~/.minikube/profiles/minikube/config.json` before and after. Do not run `dns` for a test profile: it changes the host.
 - `make release`, `make push-tag` and pushing a `v*` tag publish a release: only when asked. Try them in a clone with a local
@@ -54,12 +54,13 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/longhorn.rs` | Longhorn: its release manifest with our settings put in, version checks, waiting until it is ready |
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
+| `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
 | `packaging/` | deb script, rpm spec, menu entry, logo: `icon.svg`, and `icon.png` made from it with `inkscape packaging/icon.svg -w 256 -h 256 -o packaging/icon.png` |
 | `Docs/`, `Docs/uk/` | Documentation in English and Ukrainian, with the same file names. A test checks that both name every setting and command |
 | `mkdocs.yml`, `mkdocs.uk.yml`, `packaging/site/` | The site, one build for each language: theme, landing page, and `pages.py`, which makes pages from sections of README.md and README.uk.md. Renaming a section there means changing `pages.py` |
 | `CHANGELOG.md`, `packaging/changelog.sh` | Release notes, written from commit subjects by `make release` |
-| `.cargo/config.toml` | Build settings: the image of the patched DNS, the repository with the VM images |
+| `.cargo/config.toml` | Build settings: the image of the patched DNS, the repository with the releases and VM images |
 | `.github/workflows/` | CI, the DNS image, release on a `v*` tag, GitHub Pages. They only call `make` targets |
 | `minikube-iso/` | Patched VM images: `versions` to build, `features` added to each, `build.sh`, `test.sh`. A build takes hours |
 | `build-ingress-dns/` | Source, tests and Dockerfile of the patched DNS image. `make dns-image-test` needs Docker |
@@ -120,6 +121,8 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - The patched DNS pod and the `ingress-dns` addon use the same pod name, so only one can run. `ingress_dns::run` switches
   between them and keeps the addon off for the patched one, or minikube would bring its own back on the next start.
 - `minikube start` with other settings changes an existing cluster in place, so `deploy` refuses an existing profile.
+- Files of a release are found by the ends of their names in `update.rs`. Installed copies cannot be changed: keep the names.
+- After an update the running program is still the old one, and its own path ends in ` (deleted)`. Use `update::exe`.
 - `PATH` of a program started from a menu can differ from the one in a terminal.
 - Icons of buttons are characters of the fonts bundled with egui, which have only some. A test in `gui.rs` finds missing ones.
 - eframe and egui 0.38 differ from most examples online: `App::logic` and `App::ui`, and panels are shown inside a `Ui`.

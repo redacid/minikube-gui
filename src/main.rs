@@ -14,6 +14,7 @@ mod settings;
 mod storage;
 mod tools;
 mod tui;
+mod update;
 mod vm_image;
 
 use anyhow::{Result, bail, anyhow};
@@ -133,6 +134,12 @@ enum Cmd {
         /// Only show the installed copies and the versions to choose from
         #[arg(long, conflicts_with_all = ["kubectl", "minikube"])]
         list: bool,
+    },
+    /// Install the newest version of mkctl itself
+    Update {
+        /// Only say whether there is a new version
+        #[arg(long)]
+        check: bool,
     },
     #[command(subcommand, hide = true)]
     Root(root::RootCmd),
@@ -307,6 +314,17 @@ fn run(cli: Cli) -> Result<()> {
             install_dir = dir;
             let cluster = Config::load(cli.config.as_deref())?.kubernetes_version;
             Action::InstallTools(vec![(Tool::Kubectl, cluster), (Tool::Minikube, "latest".into())])
+        }
+        Cmd::Update { check } => {
+            let Some(new) = update::check()? else {
+                println!("mkctl {} is the newest version", update::CURRENT);
+                return Ok(());
+            };
+            println!("mkctl {} is available, this is {}. Changes: {}", new.version, update::CURRENT, new.page);
+            if check {
+                return Ok(());
+            }
+            Action::Update(new)
         }
         Cmd::Install { kubectl, minikube, dir, .. } => {
             install_dir = dir;

@@ -6,12 +6,14 @@ use crate::plan::{self, Facts, Plan};
 use crate::run::{Runner, Sink};
 use crate::settings::Form;
 use crate::tools::{self, ToolInfo};
+use crate::update::{self, Release};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 const STATUS_INTERVAL: Duration = Duration::from_secs(15);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const MAX_LOG: usize = 5000;
 
 enum Event {
@@ -20,6 +22,8 @@ enum Event {
     Status(Result<Status, String>),
     Images(Result<Images, String>),
     Tools(Result<Vec<ToolInfo>, String>),
+    /// Whether the user asked for it, and the newer version if there is one.
+    Update(bool, Result<Option<Release>, String>),
     /// With the number of the request, as a later one makes it useless.
     Facts(usize, Result<Facts, String>),
 }
@@ -35,6 +39,12 @@ pub struct Session {
     /// `None` until first asked for with `load_tools`.
     pub tools: Option<Result<Vec<ToolInfo>, String>>,
     tools_loading: bool,
+    /// Result of the last check for a new version of mkctl, `None` before the first one.
+    pub update: Option<Result<Option<Release>, String>>,
+    pub update_checking: bool,
+    /// A new version was installed, this process is still the old one.
+    pub updated: bool,
+    update_at: Option<Instant>,
     facts: Option<Result<Facts, String>>,
     facts_id: usize,
     status_pending: bool,
@@ -46,7 +56,7 @@ pub struct Session {
 impl Session {
     pub fn new(config_path: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
-        Self { config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
+        Self { config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
     }
 
     /// Read again for every use, so edits apply without a restart.
@@ -68,6 +78,10 @@ impl Session {
         let path = self.save_path()?;
         let cfg = form.to_config().map_err(|e| format!("{e:#}"))?;
         cfg.save(&path).map_err(|e| format!("{e:#}"))?;
+        // Switched on just now: do not wait for the next hour.
+        if self.update.is_none() {
+            self.update_at = None;
+        }
         *form = Form::new(cfg);
         self.status_at = None;
         Ok(format!("Saved to {}", crate::tools::short(&path)))
@@ -99,6 +113,24 @@ impl Session {
         std::thread::spawn(move || {
             let _ = tx.send(Event::Tools(cfg.map(|c| tools::read(&c))));
         });
+    }
+
+    /// Looks for a new version of mkctl. What the user did not ask for stays out of the output.
+    pub fn check_update(&mut self, asked: bool) {
+        if self.update_checking || self.updated {
+            return;
+        }
+        self.update_checking = true;
+        self.update_at = Some(Instant::now());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Update(asked, update::check().map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// The version to offer.
+    pub fn new_version(&self) -> Option<&Release> {
+        self.update.as_ref()?.as_ref().ok()?.as_ref().filter(|_| !self.updated)
     }
 
     /// Reads what `plan` needs for this action.
@@ -171,6 +203,9 @@ impl Session {
                     if self.images.is_some() {
                         self.load_images();
                     }
+                    if result.is_ok() && matches!(action, Action::Update(_)) {
+                        self.updated = true;
+                    }
                     if matches!(action, Action::InstallTools(_)) {
                         self.load_tools();
                     }
@@ -178,6 +213,20 @@ impl Session {
                         Ok(()) => format!("OK: {}", action.title()),
                         Err(e) => format!("ERROR: {e}"),
                     });
+                }
+                Event::Update(asked, found) => {
+                    self.update_checking = false;
+                    if asked {
+                        self.push(match &found {
+                            Ok(Some(new)) => format!("mkctl {} is available, this is {}", new.version, update::CURRENT),
+                            Ok(None) => format!("mkctl {} is the newest version", update::CURRENT),
+                            Err(e) => format!("ERROR: {e}"),
+                        });
+                    }
+                    // Without a network a version found before is still worth offering.
+                    if asked || found.is_ok() || self.new_version().is_none() {
+                        self.update = Some(found);
+                    }
                 }
                 Event::Images(images) => {
                     self.images = Some(images);
@@ -191,6 +240,12 @@ impl Session {
                     self.status = Some(status);
                     self.status_pending = false;
                 }
+            }
+        }
+        if self.update_at.is_none_or(|t| t.elapsed() > UPDATE_INTERVAL) {
+            self.update_at = Some(Instant::now());
+            if self.config().is_ok_and(|c| c.check_updates) {
+                self.check_update(false);
             }
         }
         if !self.status_pending && self.status_at.is_none_or(|t| t.elapsed() > STATUS_INTERVAL) {

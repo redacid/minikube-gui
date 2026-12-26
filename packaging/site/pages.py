@@ -13,7 +13,7 @@ LANGUAGES = {
     "uk": ("README.uk.md", "Docs/uk/", "Головна", "Можливості", "Погляньте ближче", "Розробка"),
 }
 # One for each line of "Highlights", in the same order.
-ICONS = ["rocket-launch", "eye-check", "monitor-multiple", "server-network", "layers-triple", "dns", "database", "disc", "tag-check"]
+ICONS = ["rocket-launch", "eye-check", "monitor-multiple", "server-network", "layers-triple", "dns", "database", "disc", "tag-check", "update"]
 
 
 def section(readme, title):

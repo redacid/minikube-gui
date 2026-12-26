@@ -208,18 +208,28 @@ make check tag push-tag
 
 ### Take back a bad version
 
-Release the fix if you can. Until then make the previous version the latest one again:
+Release the fix if you can. Until then stop offering the bad version to installed copies, and make the previous one
+the latest again:
 
 ```sh
+gh release edit v0.1.1 --prerelease
 gh release edit v0.1.0 --latest
 ```
+
+## How users get it
+
+Installed copies look at the releases of the repository every hour and offer the highest version whose tag is `vX.Y.Z`. Drafts and
+pre-releases are not offered, so mark a release as a pre-release to try it first or to stop offering it. `mkctl` finds the files
+by the ends of their names, `_amd64.deb`, `.x86_64.rpm` and `-linux-x86_64.tar.gz`: copies already installed cannot find
+renamed ones.
 
 ## In a fork
 
 - **Settings, Pages:** choose **GitHub Actions** as the source, or the site is not published.
 - **DNS image:** put your own address into `MKCTL_DNS_IMAGE`. GitHub makes a new package private: after the first push open
   it, then **Package settings**, **Change visibility**, **Public**. Releases stop without that.
-- **VM images:** put your repository into `MKCTL_ISO_REPO` in `.cargo/config.toml`, where `mkctl` looks for them.
+- **Updates and VM images:** put your repository into `MKCTL_REPO` in `.cargo/config.toml`, where `mkctl` looks for its new
+  versions and for the VM images.
 - **Links:** replace `redacid/minikube-gui` in the documentation, `mkdocs.yml` and `mkdocs.uk.yml`.
 
 The workflows need no secrets: they use the token GitHub gives every run.

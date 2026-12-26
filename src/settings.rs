@@ -184,6 +184,7 @@ pub const GROUPS: &[Group] = &[
     ]},
     Group { title: "Application", color: TEAL, fields: &[
         f("install_dir", "Install kubectl and minikube into", "/usr/local/bin", InstallDir),
+        f("check_updates", "Look for new versions of mkctl at the start and every hour", "", Switch(true)),
     ] },
 ];
 

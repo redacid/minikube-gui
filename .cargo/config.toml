@@ -3,5 +3,5 @@
 # Image of the patched ingress DNS: built into mkctl, and the name under which GitHub Actions publish
 # build-ingress-dns. Raise the tag with every change there. In a fork, put your own name after ghcr.io.
 MKCTL_DNS_IMAGE = "ghcr.io/redacid/minikube-ingress-dns:0.4.0"
-# GitHub repository where mkctl looks for the patched VM images. In a fork, put your own.
-MKCTL_ISO_REPO = "redacid/minikube-gui"
+# GitHub repository where mkctl looks for its own new versions and for the patched VM images. In a fork, put your own.
+MKCTL_REPO = "redacid/minikube-gui"

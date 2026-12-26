@@ -6,6 +6,7 @@ use crate::ops::{self, Action};
 use crate::root::{DNSMASQ_IP, NM_CONF, RESOLV, RESOLV_BACKUP};
 use crate::storage;
 use crate::tools;
+use crate::update;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ pub struct Facts {
     in_memory: Vec<&'static str>,
     disk: u64,
     longhorn: longhorn::Live,
+    package: update::Package,
 }
 
 #[derive(Default)]
@@ -40,7 +42,7 @@ pub fn settings_of(action: &Action) -> Option<&'static [&'static str]> {
         }
         Action::MetricsServer => &["metrics_server"],
         Action::DnsSetup => &["domains"],
-        Action::DnsRestore => &[],
+        Action::DnsRestore | Action::Update(_) => &[],
         Action::ServiceAccount => &["service_account", "token_duration", "token_file"],
         Action::ApiCheck => &["token_file"],
         Action::DiskExtend { .. } => &["disk_gb"],
@@ -63,6 +65,7 @@ impl Facts {
             Action::Longhorn => facts.longhorn = longhorn::read(cfg)?,
             Action::DnsSetup => facts.dns_ip = ingress_dns::pod(cfg, "{.status.podIP}")?,
             Action::DiskExtend { .. } => facts.disk = ops::disk(cfg)?.1,
+            Action::Update(_) => facts.package = update::installed_as()?,
             _ => {}
         }
         Ok(facts)
@@ -120,6 +123,7 @@ pub fn plan(action: &Action, cfg: &Config, facts: &Facts) -> Plan {
             }
             plan.warnings.extend(cfg.storage_classes.iter().filter_map(|c| c.warning(&cfg.addons)));
         }
+        Action::Update(release) => update::steps(release, facts.package).into_iter().for_each(step),
         Action::Longhorn => {
             let live = &facts.longhorn;
             let installed = !live.version.is_empty();
@@ -233,6 +237,13 @@ mod tests {
                 keys.unwrap_or_default().iter().for_each(|k| assert!(settings::field(k).is_some(), "{k}"));
             }
         }
+    }
+
+    #[test]
+    fn an_update_shows_its_steps_first() {
+        let update = Action::Update(crate::update::tests::release("9.9.9"));
+        assert_eq!(settings_of(&update), Some(&[][..]));
+        assert!(plan(&update, &Config::default(), &Facts::default()).steps[0].contains("mkctl-9.9.9-linux"));
     }
 
     #[test]

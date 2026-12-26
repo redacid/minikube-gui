@@ -1,49 +1,28 @@
 //! The image the VMs start from: the one of minikube, the patched one from our releases, or a file of the user.
 use crate::config::Config;
-use crate::images::human_size;
 use crate::ops::{self, NO_VM};
-use crate::run::{Runner, capture};
+use crate::run::Runner;
 use crate::settings::{file_path, file_url};
-use crate::tools::{Tool, fetch, parse, short};
+use crate::tools::{Asset, Tool, fetch, parse, short};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::Path;
 
 pub const KINDS: &[&str] = &["standard", "patched", "own"];
-/// GitHub repository with the releases of the patched images, from `.cargo/config.toml`.
-const REPO: &str = env!("MKCTL_ISO_REPO");
-
 #[derive(Debug, PartialEq)]
 struct Patched {
     /// The minikube it was built for.
     version: (u32, u32, u32),
     revision: u32,
-    url: String,
-    sha256: String,
-    size: u64,
+    file: Asset,
 }
 
 impl Patched {
-    fn name(&self) -> &str {
-        self.url.rsplit('/').next().unwrap_or_default()
-    }
-
-    /// `None` for releases of mkctl itself and for anything unexpected: the name becomes a file name.
+    /// `None` for releases of mkctl itself and for anything unexpected.
     fn from_release(release: &Value) -> Option<Self> {
         let tag = release["tag_name"].as_str()?;
         let (version, revision) = tag.strip_prefix("iso-v")?.rsplit_once('-')?;
-        let asset = release["assets"].as_array()?.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(".iso")))?;
-        let url = asset["browser_download_url"].as_str()?;
-        let file = url.strip_prefix(&format!("https://github.com/{REPO}/releases/download/{tag}/"))?;
-        let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
-        let plain = file.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)) && !file.starts_with('.');
-        (plain && sha256.len() == 64 && sha256.chars().all(|c| c.is_ascii_hexdigit())).then_some(Self {
-            version: parse(version)?,
-            revision: revision.parse().ok()?,
-            url: url.into(),
-            sha256: sha256.into(),
-            size: asset["size"].as_u64().unwrap_or(0),
-        })
+        Some(Self { version: parse(version)?, revision: revision.parse().ok()?, file: Asset::find(release, ".iso")? })
     }
 }
 
@@ -70,13 +49,13 @@ pub fn prepare(cfg: &Config, r: &Runner) -> Result<String> {
 fn patched(r: &Runner) -> Result<String> {
     let minikube = Tool::Minikube.version_of(Path::new("minikube"))?;
     let version = parse(minikube.split('-').next().unwrap_or_default()).context("unexpected version of minikube")?;
-    let list = fetch(&format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
+    let list = fetch(concat!("https://api.github.com/repos/", env!("MKCTL_REPO"), "/releases?per_page=100"));
     let list: Vec<Value> = serde_json::from_str(&list.context("cannot list the patched VM images")?)?;
     let images: Vec<_> = list.iter().filter_map(Patched::from_release).collect();
     let mut offered: Vec<_> = images.iter().map(|i| i.version).collect();
     offered.sort_unstable_by(|a, b| b.cmp(a));
     offered.dedup();
-    let image = choose(images, version).with_context(|| {
+    let image = choose(images, version).map(|i| i.file).with_context(|| {
         let offered: Vec<_> = offered.iter().map(|(a, b, c)| format!("{a}.{b}.{c}")).collect();
         format!(
             "there is no patched VM image for minikube {minikube}, only for {}. Install one of these versions, or choose the \
@@ -89,24 +68,14 @@ fn patched(r: &Runner) -> Result<String> {
     // minikube looks here by the file name before it downloads, and does not verify images that are not its own.
     let dir = ops::minikube_home().join("cache/iso/amd64");
     let file = dir.join(image.name());
-    let sum = |path: &Path| -> Result<String> {
-        let out = capture("sha256sum", &["--", path.to_str().context("path is not UTF-8")?])?;
-        // A backslash in front marks an escaped file name.
-        Ok(out.trim_start_matches('\\').split_whitespace().next().unwrap_or_default().to_string())
-    };
-    if file.exists() && sum(&file)? == image.sha256 {
+    if file.exists() && image.is(&file)? {
         r.log(format!("Already downloaded to {}, the checksum is right", short(&file)));
         return Ok(image.url);
     }
     std::fs::create_dir_all(&dir)?;
     let part = dir.join(format!("{}.{}.part", image.name(), std::process::id()));
-    let result = (|| {
-        r.log(format!("Downloading {}, this can take a few minutes", human_size(image.size)));
-        r.run("curl", &["-fsSL", &image.url, "-o", part.to_str().context("path is not UTF-8")?])?;
-        ensure!(sum(&part)? == image.sha256, "the checksum of the downloaded VM image is wrong, try again");
-        r.log("The checksum is right");
-        Ok(std::fs::rename(&part, &file)?)
-    })();
+    r.log("The image is large, this can take a few minutes");
+    let result = image.download(r, &part).and_then(|()| Ok(std::fs::rename(&part, &file)?));
     let _ = std::fs::remove_file(&part);
     result.map(|()| image.url)
 }
@@ -164,7 +133,7 @@ mod tests {
     use serde_json::json;
 
     fn release(tag: &str, file: &str, digest: &str) -> Value {
-        let url = format!("https://github.com/{REPO}/releases/download/{tag}/{file}");
+        let url = format!("https://github.com/{}/releases/download/{tag}/{file}", env!("MKCTL_REPO"));
         json!({"tag_name": tag, "assets": [
             {"name": format!("{file}.sha256"), "browser_download_url": "x", "digest": "sha256:0"},
             {"name": file, "browser_download_url": url, "digest": digest, "size": 5},
@@ -175,8 +144,8 @@ mod tests {
     fn only_expected_releases_are_images() {
         let good = format!("sha256:{}", "a1".repeat(32));
         let image = Patched::from_release(&release("iso-v1.38.1-2", "minikube-v1.38.1.iso", &good)).unwrap();
-        assert_eq!((image.version, image.revision, image.name()), ((1, 38, 1), 2, "minikube-v1.38.1.iso"));
-        assert_eq!(image.sha256, "a1".repeat(32));
+        assert_eq!((image.version, image.revision, image.file.name()), ((1, 38, 1), 2, "minikube-v1.38.1.iso"));
+        assert_eq!(image.file.sha256, "a1".repeat(32));
         for (tag, file, digest) in [
             ("v0.1.1", "a.iso", good.as_str()),
             ("iso-v1.38-1", "a.iso", &good),
@@ -194,7 +163,7 @@ mod tests {
 
     #[test]
     fn the_image_follows_the_version_of_minikube() {
-        let image = |version, revision| Patched { version, revision, url: String::new(), sha256: String::new(), size: 0 };
+        let image = |version, revision| Patched { version, revision, file: Asset { url: String::new(), sha256: String::new(), size: 0 } };
         let pick = |version| {
             let all = vec![image((1, 38, 1), 1), image((1, 38, 1), 2), image((1, 38, 3), 1), image((1, 39, 0), 1)];
             choose(all, version).map(|i| (i.version, i.revision))

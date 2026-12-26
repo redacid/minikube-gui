@@ -182,7 +182,21 @@ Volumes survive a stop. Only a cluster made by `mkctl` 0.1.0 needs
 
 ## Update and remove mkctl
 
-To update, install the package of the new version over the old one. Settings and clusters stay.
+The window and the text interface look for a new version when they start and then every hour. If there is one, the window shows
+the button **Update to ...** below the pages, and the text interface offers the key `u`. To look right now, press
+**Check for updates** on the **Tools** page, or `u`. Commands never look by themselves:
+
+```sh
+mkctl update --check    # is there a new version
+mkctl update            # install it
+```
+
+First you see what will be done, and nothing is installed until you agree. `mkctl` downloads the file from the release page,
+compares its SHA-256 and replaces itself the way it was installed: the deb or rpm package through the package manager, a single
+file by a new file. Then press **Restart mkctl**, or `u` again. Settings and clusters stay.
+
+To stop the checks, switch off **Look for new versions of mkctl at the start and every hour** on the **Application** tab of the
+settings. Versions 0.1.1 and older cannot update themselves: install the new package over the old one.
 
 Before you remove `mkctl`, give the computer its own DNS back and delete the cluster if you no longer need it:
 

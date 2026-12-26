@@ -7,6 +7,7 @@ use crate::session::{LineKind, Session, line_kind};
 use crate::settings::{self, Field, Form, GROUPS, Kind, Rgb, addon_hint, file_url, toggle_item};
 use crate::storage::{self, StorageClass};
 use crate::tools::{self, ToolInfo};
+use crate::update;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, AtomExt, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use std::collections::{BTreeMap, HashSet};
@@ -262,6 +263,66 @@ impl Gui {
                 ui.painter().circle_filled(rect.center(), 5.0, color);
                 ui.colored_label(color, text);
             });
+            if self.session.updated {
+                self.restart_button(ui);
+            } else if let Some(new) = self.session.new_version() {
+                let button = icon_button("⬆", rgb(settings::GREEN), &format!("Update to {}", new.version));
+                if ui.add(button).on_hover_text("A new version of mkctl. Shows first what will be done").clicked() {
+                    self.request(Action::Update(new.clone()));
+                }
+            }
+        });
+    }
+
+    fn restart_button(&mut self, ui: &mut Ui) {
+        // Changes that are not saved would be lost.
+        let unsaved = self.form.as_ref().is_ok_and(Form::dirty);
+        let ready = self.session.running.is_none() && !unsaved;
+        let button = ui.add_enabled(ready, filled_button("🔄", "Restart mkctl", rgb(settings::GREEN)));
+        let button = button.on_hover_text("Starts the new version").on_disabled_hover_text("Save or revert the settings first");
+        if button.clicked() {
+            match update::restart().and_then(|mut c| Ok(c.spawn()?)) {
+                Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.session.log.push(format!("ERROR: {e:#}")),
+            }
+        }
+    }
+
+    /// The version of mkctl itself on the page with the tools.
+    fn update_card(&mut self, ui: &mut Ui) {
+        let color = rgb(settings::GREEN);
+        card(ui, color, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(RichText::new("mkctl").color(color).strong().size(15.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(update::CURRENT).strong());
+                match &self.session.update {
+                    _ if self.session.updated => ui.colored_label(OK, "The new version is installed and works after a restart"),
+                    _ if self.session.update_checking => ui.spinner(),
+                    None => ui.colored_label(MUTED, "Not checked for a new version yet"),
+                    Some(Ok(None)) => ui.colored_label(OK, "the newest version"),
+                    Some(Ok(Some(new))) => {
+                        ui.colored_label(WARN, format!("{} is available", new.version));
+                        ui.hyperlink_to("What is new", &new.page)
+                    }
+                    Some(Err(e)) => ui.colored_label(ERROR, e),
+                };
+            });
+            ui.horizontal(|ui| {
+                if self.session.updated {
+                    return self.restart_button(ui);
+                }
+                if let Some(new) = self.session.new_version().cloned() {
+                    let idle = self.session.running.is_none();
+                    if ui.add_enabled(idle, filled_button("⬆", &format!("Update to {}", new.version), color)).clicked() {
+                        self.request(Action::Update(new));
+                    }
+                }
+                let check = icon_button("🔄", rgb(settings::CYAN), "Check for updates");
+                if ui.add_enabled(!self.session.update_checking, check).clicked() {
+                    self.session.check_update(true);
+                }
+            });
         });
     }
 
@@ -378,6 +439,8 @@ impl Gui {
     fn request(&mut self, action: Action) {
         if plan::settings_of(&action).is_some() {
             self.session.load_facts(&action);
+            // The only one that shows a plan.
+            self.page = Page::Cluster;
             self.review = Some((action, self.session.form()));
             return;
         }
@@ -502,6 +565,8 @@ impl Gui {
             for warning in tools::dir_warnings(&tools::search_dirs(), dir) {
                 ui.colored_label(WARN, warning);
             }
+            self.update_card(ui);
+            ui.add_space(6.0);
             let tools = match &self.session.tools {
                 None => {
                     ui.spinner();

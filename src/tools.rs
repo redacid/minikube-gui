@@ -1,5 +1,6 @@
 //! kubectl and minikube on this computer: what is installed, what can be, and installing it.
 use crate::config::Config;
+use crate::images::human_size;
 use crate::ops;
 use crate::run::{Runner, capture};
 use anyhow::{Context, Result, ensure};
@@ -77,7 +78,7 @@ pub fn short(path: &Path) -> String {
 }
 
 /// Whether this user owns the folder, or the closest existing one above it, and may write there.
-fn is_own(dir: &Path) -> bool {
+pub fn is_own(dir: &Path) -> bool {
     let me = std::fs::metadata("/proc/self").map(|m| m.uid());
     let found = dir.ancestors().find_map(|d| std::fs::metadata(d).ok());
     matches!((me, found), (Ok(me), Some(m)) if me == 0 || (m.uid() == me && m.mode() & 0o200 != 0))
@@ -243,6 +244,50 @@ fn download(r: &Runner, tool: Tool, version: &str, dir: &Path) -> Result<String>
     r.run("curl", &["-fsSL", &url, "-o", &file])?;
     r.run_with_input("sha256sum", &["-c", "-"], Some(&format!("{sum}  {file}\n")))?;
     Ok(file)
+}
+
+/// A file of a release in our repository on GitHub.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asset {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+impl Asset {
+    /// `None` for anything unexpected: the name becomes a file name.
+    pub fn find(release: &Value, suffix: &str) -> Option<Self> {
+        let tag = release["tag_name"].as_str()?;
+        let asset = release["assets"].as_array()?.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(suffix)))?;
+        let url = asset["browser_download_url"].as_str()?;
+        let file = url.strip_prefix(&format!("https://github.com/{}/releases/download/{tag}/", env!("MKCTL_REPO")))?;
+        let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+        let plain = file.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)) && !file.starts_with('.');
+        (plain && sha256.len() == 64 && sha256.chars().all(|c| c.is_ascii_hexdigit())).then(|| Self {
+            url: url.into(),
+            sha256: sha256.into(),
+            size: asset["size"].as_u64().unwrap_or(0),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or_default()
+    }
+
+    /// Whether `file` is this one.
+    pub fn is(&self, file: &Path) -> Result<bool> {
+        let out = capture("sha256sum", &["--", file.to_str().context("path is not UTF-8")?])?;
+        // A backslash in front marks an escaped file name.
+        Ok(out.trim_start_matches('\\').split_whitespace().next() == Some(&self.sha256))
+    }
+
+    pub fn download(&self, r: &Runner, to: &Path) -> Result<()> {
+        r.log(format!("Downloading {}, {}", self.name(), human_size(self.size)));
+        r.run("curl", &["-fsSL", &self.url, "-o", to.to_str().context("path is not UTF-8")?])?;
+        ensure!(self.is(to)?, "the checksum of the downloaded {} is wrong, try again", self.name());
+        r.log("The checksum is right");
+        Ok(())
+    }
 }
 
 pub fn fetch(url: &str) -> Result<String> {

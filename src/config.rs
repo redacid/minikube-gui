@@ -39,6 +39,8 @@ pub struct Config {
     pub token_file: PathBuf,
     /// Where kubectl and minikube are installed: an absolute path, or one starting with `~/`.
     pub install_dir: String,
+    /// Look for a new version of mkctl at the start of the window or the text interface, and every hour.
+    pub check_updates: bool,
     pub storage_classes: Vec<StorageClass>,
     /// Install Longhorn as a part of `deploy`.
     pub longhorn: bool,
@@ -80,6 +82,7 @@ impl Default for Config {
             token_duration: "8760h".into(),
             token_file: "sa-token.txt".into(),
             install_dir: "/usr/local/bin".into(),
+            check_updates: true,
             storage_classes: storage::defaults(),
             longhorn: false,
             longhorn_version: longhorn::VERSION.into(),

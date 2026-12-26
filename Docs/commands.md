@@ -26,6 +26,7 @@ These change nothing.
 | `mkctl storage --list` | Storage classes in the settings and in the cluster |
 | `mkctl storage --templates` | Templates of storage classes for the settings file |
 | `mkctl install --list` | Copies and published versions of `kubectl` and `minikube`, and the search order |
+| `mkctl update --check` | Whether there is a new version of `mkctl` |
 | `mkctl api-check` | Answer of the API to the saved token |
 
 ## Interfaces
@@ -112,6 +113,8 @@ name one of them, only that one is installed.
 | `--kubectl VERSION` | Such as `1.37.3`, or `latest` |
 | `--minikube VERSION` | Such as `1.38.1`, or `latest` |
 | `--dir FOLDER` | Install there this time, instead of the folder from the settings |
+
+`mkctl update` installs the newest version of `mkctl` itself: [how it works](start.md#update-and-remove-mkctl).
 
 ## In a script
 

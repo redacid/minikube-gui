@@ -1,7 +1,7 @@
 # kubectl and minikube
 
 `mkctl` runs these two programs for almost everything. The **Tools** page shows which versions you have and installs any
-other one.
+other one. It also shows the version of `mkctl` itself and [updates it](start.md#update-and-remove-mkctl).
 
 ![Installed versions and the choice of a new one](images/tools.png)
 
