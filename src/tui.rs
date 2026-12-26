@@ -1,3 +1,4 @@
+use crate::assistant::{Item, State};
 use crate::github;
 use crate::images::{Images, NoImages, human_size};
 use crate::nodes::{NewNodes, Node, can_add_control_plane};
@@ -5,7 +6,7 @@ use crate::offers::Offers;
 use crate::ops::{Action, MENU, Status};
 use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
-use crate::settings::{Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
+use crate::settings::{BLUE, Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
 use crate::storage::{self, FIELDS, TEMPLATES};
 use crate::tools::{self, TOOLS, ToolInfo};
 use crate::update;
@@ -39,6 +40,7 @@ struct Tui {
     /// Role (true for a control plane) and size being typed for a new node.
     new_node: Option<(bool, String)>,
     tools: Option<ToolPage>,
+    assistant: Option<AssistantPage>,
     /// Show cluster details instead of the output, scrolled down by this many lines.
     details: Option<usize>,
     /// Quit to start the new version.
@@ -50,6 +52,13 @@ struct Review {
     action: Action,
     settings: Settings,
     scroll: u16,
+}
+
+#[derive(Default)]
+struct AssistantPage {
+    typed: String,
+    /// Lines scrolled up from the end.
+    scroll: usize,
 }
 
 #[derive(Default)]
@@ -128,6 +137,21 @@ fn note(text: String) -> Line<'static> {
     Line::from(text).yellow()
 }
 
+/// Breaks lines at spaces, and longer words anywhere. Counting the rows is needed to scroll from the end.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = vec![];
+    for line in text.lines() {
+        let mut rest: Vec<char> = line.chars().filter(|c| !c.is_control()).collect();
+        while rest.len() > width {
+            let cut = rest[..width].iter().rposition(|c| *c == ' ').filter(|i| *i > width / 2).map_or(width, |i| i + 1);
+            rows.push(rest.drain(..cut).collect());
+        }
+        rows.push(rest.into_iter().collect());
+    }
+    rows
+}
+
 fn default_size() -> String {
     let d = NewNodes::default();
     format!("{} {}", d.cpus, d.memory_mb)
@@ -166,7 +190,7 @@ impl Tui {
         let all = GROUPS.iter().flat_map(|g| std::iter::once((g.title, g.color, None)).chain(fields(g)));
         let settings = Settings::new(session.form(), all.collect());
         let list = ListState::default().with_selected(Some(1));
-        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, details: Some(0), restart: false }
+        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, assistant: None, details: Some(0), restart: false }
     }
 
     /// Returns true to quit.
@@ -189,6 +213,10 @@ impl Tui {
             self.on_node_key(key);
             return false;
         }
+        if self.confirm.is_none() && self.assistant.is_some() {
+            self.on_assistant_key(key);
+            return false;
+        }
         if self.confirm.is_none() && self.tools.is_some() {
             self.on_tool_key(key);
             return false;
@@ -201,7 +229,7 @@ impl Tui {
         }
         match key {
             // Quitting would cut a running step off from its output.
-            KeyCode::Char('q') | KeyCode::Esc => return self.session.running.is_none(),
+            KeyCode::Char('q') | KeyCode::Esc => return !self.session.changing(),
             KeyCode::Tab => {
                 self.settings.open = true;
                 self.session.retry_offers();
@@ -214,6 +242,7 @@ impl Tui {
                 self.session.load_images();
             }
             KeyCode::Char('n') => self.nodes = Some(0),
+            KeyCode::Char('a') => self.assistant = Some(AssistantPage::default()),
             KeyCode::Char('t') => {
                 self.tools = Some(ToolPage::default());
                 self.session.load_tools();
@@ -355,9 +384,16 @@ impl Tui {
         self.images.open = false;
         self.nodes = None;
         self.tools = None;
+        self.assistant = None;
     }
 
     fn draw(&mut self, f: &mut Frame) {
+        if std::mem::take(&mut self.session.settings_changed) {
+            match (&mut self.settings.form, self.session.form()) {
+                (Ok(old), Ok(new)) => old.rebase(new),
+                (form, new) => *form = new,
+            }
+        }
         if self.settings.open {
             self.session.load_offers();
             return self.settings.draw(f, self.session.offers.as_ref());
@@ -368,6 +404,9 @@ impl Tui {
         if self.nodes.is_some() {
             self.draw_nodes(f);
             return self.draw_confirm(f);
+        }
+        if self.assistant.is_some() {
+            return self.draw_assistant(f);
         }
         if self.tools.is_some() {
             self.draw_tools(f);
@@ -412,7 +451,7 @@ impl Tui {
 
         let hint = match &self.session.running {
             Some(a) => format!(" Running: {}...  PgUp/PgDn scroll", a.title()),
-            None => " ↑↓ select  Enter run  Tab settings  n nodes  i images  t tools  u update  o details/output  PgUp/PgDn scroll  q quit".into(),
+            None => " ↑↓ select  Enter run  Tab settings  n nodes  i images  t tools  a assistant  u update  o details/output  PgUp/PgDn scroll  q quit".into(),
         };
         f.render_widget(Line::from(hint).dim(), footer);
         self.draw_confirm(f);
@@ -538,6 +577,107 @@ impl Tui {
             }
             _ => {}
         }
+    }
+
+    fn on_assistant_key(&mut self, key: KeyCode) {
+        let Some(page) = &mut self.assistant else { return };
+        let asking = self.session.assistant.asking().is_some();
+        let busy = self.session.assistant.busy();
+        match key {
+            // The conversation goes on and is there when the page is opened again.
+            KeyCode::Esc => self.assistant = None,
+            KeyCode::PageUp => page.scroll += 10,
+            KeyCode::PageDown => page.scroll = page.scroll.saturating_sub(10),
+            KeyCode::Char('y') if asking => {
+                page.scroll = 0;
+                self.session.approve();
+            }
+            KeyCode::Char('n') if asking => self.session.assistant.refuse(),
+            KeyCode::Char('s') if busy => self.session.assistant.stop(),
+            KeyCode::F(2) if !self.session.assistant.changing() => self.session.assistant.clear(),
+            _ if busy => {}
+            KeyCode::Enter => {
+                page.scroll = 0;
+                self.session.assistant.send(&std::mem::take(&mut page.typed));
+            }
+            KeyCode::Backspace => _ = page.typed.pop(),
+            KeyCode::Char(c) => page.typed.push(c),
+            _ => {}
+        }
+    }
+
+    fn assistant_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let mut lines: Vec<Line> = vec![];
+        let mut add = |text: &str, indent: &str, style: Style| {
+            lines.extend(wrap(text, width.saturating_sub(indent.len())).into_iter().map(|l| Line::styled(format!("{indent}{l}"), style)));
+        };
+        let assistant = &self.session.assistant;
+        let plain = Style::new();
+        for item in &assistant.items {
+            match item {
+                Item::User(text) => add(text, "> ", plain.bold().fg(rgb(BLUE))),
+                Item::Model(text) => add(text, "", plain),
+                Item::Error(text) => add(text, "", plain.red()),
+                Item::Command { call, state, output } => {
+                    let (word, style) = match state {
+                        State::Waiting => ("waiting", plain.dim()),
+                        State::Asking if call.is_dangerous() => ("deletes or replaces something: run it? y/n", plain.red().bold()),
+                        State::Asking => ("run it? y/n", plain.yellow().bold()),
+                        State::Running => ("running, s stops it", plain.cyan()),
+                        State::Done => ("done", plain.green()),
+                        State::Failed => ("failed", plain.red()),
+                        State::Refused => ("not run", plain.dim()),
+                    };
+                    add(&format!("$ {}", call.line()), "  ", plain.cyan());
+                    if *state == State::Asking {
+                        add(&call.input, "  | ", plain);
+                        if call.program == "settings" {
+                            add(&self.session.setting_changes(call).join("\n"), "  | ", plain);
+                        }
+                    }
+                    // The rest is what the model reads.
+                    let rows: Vec<_> = output.lines().collect();
+                    let shown = if matches!(state, State::Running | State::Failed) { 12 } else { 0 };
+                    add(&rows[rows.len().saturating_sub(shown)..].join("\n"), "    ", plain.dim());
+                    add(&if call.why.is_empty() { word.to_string() } else { format!("{word}: {}", call.why) }, "  ", style);
+                }
+            }
+            add(" ", "", plain);
+        }
+        if assistant.thinking() {
+            add("Thinking...", "", plain.dim());
+        }
+        if assistant.items.is_empty() {
+            add("Describe in your own words what you need, for example: install PostgreSQL with a 5 GB volume into the namespace shop.\n \n\
+It looks at the cluster by itself. Before any change it shows the command, and you decide.\n\
+What you write and what the commands print is sent to the model named above.", "", plain.dim());
+        }
+        lines
+    }
+
+    fn draw_assistant(&mut self, f: &mut Frame) {
+        let [body, input, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(3), Constraint::Length(1)]).areas(f.area());
+        let lines = self.assistant_lines(body.width.saturating_sub(2) as usize);
+        let title = format!(" Assistant: {} ", self.session.assistant_name());
+        let busy = self.session.assistant.busy();
+        let asking = self.session.assistant.asking().is_some();
+        let Some(page) = &mut self.assistant else { return };
+        let height = body.height.saturating_sub(2) as usize;
+        page.scroll = page.scroll.min(lines.len().saturating_sub(height));
+        let end = lines.len() - page.scroll;
+        f.render_widget(Paragraph::new(lines[end.saturating_sub(height)..end].to_vec()).block(block("").title(title.bold())), body);
+        // The end of a long text is what is being typed.
+        let room = input.width.saturating_sub(4) as usize;
+        let skip = page.typed.chars().count().saturating_sub(room);
+        let typed: String = page.typed.chars().skip(skip).collect();
+        let text = if busy { Line::from("") } else { Line::from(format!("{typed}█")) };
+        f.render_widget(Paragraph::new(text).block(block(" Your request ")), input);
+        let hint = match (asking, busy) {
+            (true, _) => " y run  n do not run  PgUp/PgDn scroll  Esc back",
+            (_, true) => " s stop  PgUp/PgDn scroll  Esc back, the work goes on",
+            _ => " Enter send  F2 new conversation  PgUp/PgDn scroll  Esc back",
+        };
+        f.render_widget(Line::from(hint).dim(), footer);
     }
 
     fn draw_tools(&self, f: &mut Frame) {
@@ -1143,6 +1283,7 @@ fn cycle(value: &mut String, options: &[&str], back: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::Call;
     use crate::images::{HostImage, Image, Images};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1203,6 +1344,26 @@ mod tests {
         app.on_key(KeyCode::Down);
         app.on_key(KeyCode::Enter);
         assert!(screen(&mut app).contains("Switch on systemd-resolved") && app.session.running.is_none());
+    }
+
+    #[test]
+    fn the_assistant_is_asked_and_left() {
+        let mut app = Tui::new(Session::new(Some("/nonexistent/mkctl.toml".into())));
+        app.on_key(KeyCode::Char('a'));
+        assert!(screen(&mut app).contains("you decide"));
+        "why q".chars().for_each(|c| _ = app.on_key(KeyCode::Char(c)));
+        assert!(screen(&mut app).contains("why q█"));
+        let call = Call { program: "helm".into(), args: vec!["uninstall".into(), "db".into()], why: "asked".into(), ..Default::default() };
+        app.session.assistant.items.push(Item::Command { call, state: State::Asking, output: String::new() });
+        assert!(screen(&mut app).contains("deletes or replaces something: run it? y/n: asked"));
+        app.on_key(KeyCode::Esc);
+        assert!(app.assistant.is_none());
+    }
+
+    #[test]
+    fn text_is_wrapped_at_spaces() {
+        assert_eq!(wrap("one two three\nабвгдежз", 8), ["one two ", "three", "абвгдежз"]);
+        assert_eq!(wrap("abcdefgh", 3), ["abc", "def", "gh"]);
     }
 
     #[test]

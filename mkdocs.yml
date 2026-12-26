@@ -23,6 +23,7 @@ nav:
       - Addons, storage, images: components.md
       - Host DNS: dns.md
       - Tools: tools.md
+      - Assistant: assistant.md
       - Patched VM images: minikube-iso.md
   - Reference:
       - Settings: settings.md

@@ -1,0 +1,58 @@
+# Assistant
+
+Say in your own words what you need. The assistant looks into the cluster, finds problems, installs applications, creates
+resources, manages the cluster and changes the settings of `mkctl`. You see every change before it is made.
+
+![The assistant shows a manifest and asks](images/assistant.png)
+
+It is on the page **Assistant** of the window, under the key `a` in the text interface, and in the terminal:
+
+```sh
+mkctl ask                                             # a conversation
+mkctl ask "Why does the pod web not start?"           # one request
+```
+
+More examples:
+
+- Install PostgreSQL with a 5 GB volume into the namespace shop
+- Install the chart podinfo with helm, two replicas
+- Give new clusters 24 GB of memory and switch on the dashboard
+- Which pods use the most memory?
+
+## Choose a model
+
+In the settings, on the tab [Assistant](settings.md#assistant):
+
+| Who answers | What it needs |
+|---|---|
+| `claude` | [Claude Code](https://code.claude.com/docs) installed and signed in. This is the default |
+| `codex` | [Codex](https://developers.openai.com/codex) installed and signed in |
+| `anthropic` | A key of the Anthropic API |
+| `openai` | The address of an API compatible with OpenAI, the name of a model, and a key if the server wants one. Works with Ollama, LM Studio and others on your computer |
+
+Claude Code and Codex use your subscription or account there, the APIs bill your key. A small local model may not manage the
+form of the answers.
+
+## What it may do
+
+The model runs nothing itself. It proposes commands, and `mkctl` checks them:
+
+| Command | What happens |
+|---|---|
+| Reads the cluster, such as `kubectl get`, `kubectl logs`, `helm list`, `mkctl status` | Runs at once |
+| Everything else, and everything that reads Secrets or files | Waits for you: **Run** or **Do not run**. You see the full command and manifest. What deletes something is red |
+| Another cluster, another user, the keys in the settings, commands that need a terminal | Never runs |
+
+After **Do not run** the rest of the plan is dropped, and you can say what you want instead. **Stop** ends the work at once; a
+command that was running may have done a part of it.
+
+Read a command before you run it: a model can be wrong. Text in the cluster, such as a log, can try to give it orders. It is
+told to ignore them, and no change happens without you.
+
+## What leaves your computer
+
+The provider you chose gets what you write, the names of the settings and what the commands print, up to 12000 characters of
+each. That can be logs, environment variables of pods and `mkctl config`. The GitHub token and the key of the API are never in it.
+If nothing may leave your computer, use `openai` with a local server.
+
+The conversation is kept only until you close `mkctl`.

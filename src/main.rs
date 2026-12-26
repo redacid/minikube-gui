@@ -1,3 +1,5 @@
+mod ai;
+mod assistant;
 mod config;
 mod github;
 mod gui;
@@ -21,6 +23,7 @@ mod vm_image;
 
 use anyhow::{Result, bail, anyhow};
 use clap::{Parser, Subcommand};
+use assistant::{Assistant, Item, State};
 use config::Config;
 use ops::Action;
 use run::Runner;
@@ -30,6 +33,7 @@ use std::path::PathBuf;
 use tools::Tool;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Manage a local minikube cluster from the command line, a text UI or a window.
 #[derive(Parser)]
@@ -41,6 +45,9 @@ struct Cli {
     /// Do not ask for confirmation
     #[arg(short, long, global = true)]
     yes: bool,
+    /// Ask for the password in a window
+    #[arg(long, global = true, hide = true)]
+    pkexec: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -63,6 +70,14 @@ enum Cmd {
         /// Start on the page with versions of kubectl, minikube, helm and others
         #[arg(long, conflicts_with_all = ["settings", "images", "nodes"])]
         tools: bool,
+        /// Start on the page of the assistant
+        #[arg(long, conflicts_with_all = ["settings", "images", "nodes", "tools"])]
+        assistant: bool,
+    },
+    /// Ask the AI assistant, or let it change something: it shows every change first
+    Ask {
+        /// The request; without it a conversation is started
+        text: Vec<String>,
     },
     /// Show cluster state and differences from the config
     Status,
@@ -217,27 +232,29 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let runner = Runner { sink: Arc::new(|line| println!("{line}")), elevate: "sudo" };
+    let runner = Runner { sink: Arc::new(|line| println!("{line}")), elevate: if cli.pkexec { "pkexec" } else { "sudo" } };
     let mut install_dir = None;
     let mut image = None;
     let action = match cli.cmd {
         Cmd::Root(cmd) => return root::execute(cmd, &runner),
         Cmd::Tui => return tui::run(cli.config),
-        Cmd::Gui { settings, images, nodes, tools } => {
+        Cmd::Gui { settings, images, nodes, tools, assistant } => {
             let page = match (settings, images, nodes, tools) {
                 (true, ..) => gui::Page::Settings,
                 (_, true, ..) => gui::Page::Images,
                 (.., true, _) => gui::Page::Nodes,
                 (.., true) => gui::Page::Tools,
+                _ if assistant => gui::Page::Assistant,
                 _ => gui::Page::Cluster,
             };
             return gui::run(cli.config, page);
         },
+        Cmd::Ask { text } => return ask(cli.config, &text.join(" "), runner.elevate),
         Cmd::Status => return print_status(&Config::load(cli.config.as_deref())?),
         Cmd::Config => {
             let mut cfg = Config::load(cli.config.as_deref())?;
-            if !cfg.github_token.is_empty() {
-                cfg.github_token = "hidden".into();
+            for secret in [&mut cfg.github_token, &mut cfg.ai_key].into_iter().filter(|s| !s.is_empty()) {
+                *secret = "hidden".into();
             }
             print!("{}", toml::to_string(&cfg)?);
             return Ok(());
@@ -374,6 +391,80 @@ fn run(cli: Cli) -> Result<()> {
         confirm(&question)?;
     }
     ops::execute(action, &cfg, &runner)
+}
+
+/// A conversation in the terminal. `--yes` does not count here: nobody has seen yet what would be agreed to.
+fn ask(config: Option<PathBuf>, text: &str, elevate: &'static str) -> Result<()> {
+    let cfg = Config::load(config.as_deref())?;
+    let terminal = std::io::stdin().is_terminal();
+    println!("{} gets what you write and what the commands print.", ai::name(&cfg));
+    let mut assistant = Assistant::new(config, elevate);
+    let mut text = text.to_string();
+    let once = !text.is_empty();
+    loop {
+        if !once {
+            print!("\n> ");
+            std::io::stdout().flush()?;
+            text.clear();
+            if std::io::stdin().read_line(&mut text)? == 0 {
+                return Ok(());
+            }
+        }
+        assistant.send(&text);
+        let failed = follow(&mut assistant, terminal)?;
+        if once {
+            return if failed { Err(anyhow!("the assistant did not finish")) } else { Ok(()) };
+        }
+    }
+}
+
+/// Prints what happens until the answer is complete. Returns whether it ended with an error.
+fn follow(assistant: &mut Assistant, terminal: bool) -> Result<bool> {
+    // The first item is the request, which is on the screen already.
+    let mut next = assistant.items.len();
+    let mut announced = false;
+    loop {
+        assistant.poll();
+        while let Some(item) = assistant.items.get(next) {
+            match item {
+                Item::User(_) => {}
+                Item::Model(text) => println!("\n{text}"),
+                Item::Error(text) => eprintln!("ERROR: {text}"),
+                Item::Command { call, state, output } => {
+                    if !announced {
+                        println!("\n$ {}\n  {}", call.line(), call.why);
+                        announced = true;
+                    }
+                    match state {
+                        State::Waiting | State::Running => break,
+                        State::Asking => {
+                            call.input.lines().for_each(|l| println!("  | {l}"));
+                            if call.program == "settings" {
+                                let cfg = Config::load(assistant.config_path())?;
+                                assistant::setting_changes(call, cfg).iter().for_each(|c| println!("  | {c}"));
+                            }
+                            let warning = if call.is_dangerous() { "This deletes or replaces something. " } else { "" };
+                            if terminal && confirm(&format!("{warning}Run it?")).is_ok() {
+                                assistant.approve();
+                            } else {
+                                assistant.refuse();
+                            }
+                            break;
+                        }
+                        State::Done => println!("  done"),
+                        State::Failed => println!("  failed: {}", output.trim_end()),
+                        State::Refused => println!("  not run"),
+                    }
+                    announced = false;
+                }
+            }
+            next += 1;
+        }
+        if !assistant.busy() && next >= assistant.items.len() {
+            return Ok(matches!(assistant.items.last(), Some(Item::Error(_))));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn confirm(question: &str) -> Result<()> {

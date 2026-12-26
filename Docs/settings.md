@@ -209,6 +209,17 @@ Only for the driver `ssh`, except the last one.
 | Disable CoreDNS logging | `flags.disable-coredns-log` | off | |
 | Other minikube start arguments | `extra_start_args` | | Whole arguments with their dashes, one per line, such as `--no-vtx-check` |
 
+## Assistant
+
+Which model answers in the [assistant](assistant.md).
+
+| Setting | In the file | Default | Meaning |
+|---|---|---|---|
+| Who answers: Claude Code, Codex, or an API | `ai_provider` | `claude` | `claude`, `codex`, `anthropic` or `openai`. The last one is any API compatible with OpenAI |
+| Model | `ai_model` | | Empty: the one the provider chooses. `openai` needs a name |
+| Address of the API | `ai_url` | | Empty: the official one. For a server of your own such as `http://localhost:11434/v1` |
+| Key of the API | `ai_key` | | Only for `anthropic` and `openai`. Kept in the settings file, which only you can read; `mkctl config` does not print it |
+
 ## Application
 
 | Setting | In the file | Default | Meaning |

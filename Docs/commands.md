@@ -34,8 +34,9 @@ These change nothing.
 
 | Command | What it does |
 |---|---|
-| `mkctl gui` | Opens the window. `--settings`, `--images`, `--nodes` or `--tools` choose the page |
+| `mkctl gui` | Opens the window. `--settings`, `--images`, `--nodes`, `--tools` or `--assistant` choose the page |
 | `mkctl tui` | Opens the text interface |
+| `mkctl ask` | A conversation with the [assistant](assistant.md); `mkctl ask "REQUEST"` answers one request. `--yes` does not count here: it asks before every change |
 
 ## Cluster
 

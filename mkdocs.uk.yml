@@ -16,6 +16,7 @@ nav:
       - Розширення, сховища, образи: components.md
       - DNS комп'ютера: dns.md
       - Інструменти: tools.md
+      - Асистент: assistant.md
       - Доповнені образи VM: minikube-iso.md
   - Довідник:
       - Налаштування: settings.md

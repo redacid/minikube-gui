@@ -225,6 +225,17 @@ provisioner = "k8s.io/minikube-hostpath"
 | Disable CoreDNS logging | `flags.disable-coredns-log` | вимкнено | Вимкнути докладний журнал CoreDNS |
 | Other minikube start arguments | `extra_start_args` | | Повні аргументи з дефісами, по одному в рядку, наприклад `--no-vtx-check` |
 
+## Assistant
+
+Яка модель відповідає в [асистенті](assistant.md).
+
+| Поле | У файлі | Типово | Що означає |
+|---|---|---|---|
+| Who answers: Claude Code, Codex, or an API | `ai_provider` | `claude` | `claude`, `codex`, `anthropic` або `openai`. Останнє — будь-який API, сумісний з OpenAI |
+| Model | `ai_model` | | Порожньо: модель обирає постачальник. Для `openai` назва обов'язкова |
+| Address of the API | `ai_url` | | Порожньо: офіційна адреса. Для власного сервера, наприклад `http://localhost:11434/v1` |
+| Key of the API | `ai_key` | | Лише для `anthropic` і `openai`. Зберігається у файлі налаштувань, який можете читати лише ви; `mkctl config` його не показує |
+
 ## Application
 
 Застосунок.

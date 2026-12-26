@@ -1,4 +1,5 @@
 //! The settings form: one description of every parameter, drawn by both the GUI and the TUI.
+use crate::ai;
 use crate::config::{Config, INGRESS_DNS_KINDS};
 use crate::longhorn;
 use crate::storage;
@@ -186,6 +187,12 @@ pub const GROUPS: &[Group] = &[
         f("disable-coredns-log", "Disable CoreDNS logging", "", Switch(false)),
         f("extra_start_args", "Other minikube start arguments", "--dry-run", List),
     ]},
+    Group { title: "Assistant", color: PINK, fields: &[
+        f("ai_provider", "Who answers: Claude Code, Codex, or an API", "", Choice(&ai::PROVIDERS)),
+        f("ai_model", "Model", "default of the provider", Text),
+        f("ai_url", "Address of the API", "official, or http://localhost:11434/v1", Text),
+        f("ai_key", "Key of the API", "not needed for Claude Code and Codex", Secret),
+    ] },
     Group { title: "Application", color: TEAL, fields: &[
         f("install_dir", "Install tools into", "/usr/local/bin", InstallDir),
         f("check_updates", "Look for new versions of mkctl at the start and every hour", "", Switch(true)),

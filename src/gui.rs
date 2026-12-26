@@ -1,3 +1,4 @@
+use crate::assistant::{Call, Item, State};
 use crate::github;
 use crate::images::{NoImages, human_size};
 use crate::info::Section;
@@ -29,12 +30,22 @@ const OK: Color32 = Color32::from_rgb(74, 222, 128);
 const WARN: Color32 = Color32::from_rgb(251, 191, 36);
 const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
 
+const ASSISTANT_INTRO: &str = "Describe in your own words what you need, for example:
+
+  •  Why does the pod web not start?
+  •  Install PostgreSQL with a 5 GB volume into the namespace shop
+  •  Give new clusters 24 GB of memory and switch on the dashboard
+
+It looks at the cluster by itself. Before any change it shows the command, and you decide.
+What you write and what the commands print is sent to the model named above.";
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Cluster,
     Nodes,
     Images,
     Tools,
+    Assistant,
     Settings,
 }
 
@@ -67,6 +78,8 @@ struct Gui {
     versions: [String; tools::TOOLS.len()],
     /// Answer of the ISO file dialog while it is open.
     iso_dialog: Option<Receiver<PathBuf>>,
+    /// Typed for the assistant.
+    question: String,
 }
 
 pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
@@ -89,7 +102,7 @@ pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
         apply_theme(&cc.egui_ctx);
         let small = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
         let logo = cc.egui_ctx.load_texture("logo", picture, small);
-        let app = Gui { logo, session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
+        let app = Gui { logo, session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), question: String::new(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
     eframe::run_native("mkctl", options, Box::new(start)).map_err(|e| anyhow!("{e}"))
@@ -192,11 +205,17 @@ impl eframe::App for Gui {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.session.poll();
         self.poll_iso_dialog();
+        if std::mem::take(&mut self.session.settings_changed) {
+            match (&mut self.form, self.session.form()) {
+                (Ok(old), Ok(new)) => old.rebase(new),
+                (form, new) => *form = new,
+            }
+        }
         // Closing would cut a running step off from its output.
-        if self.session.running.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+        if self.session.changing() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        let busy = self.session.running.is_some() || self.session.status.is_none();
+        let busy = self.session.running.is_some() || self.session.assistant.busy() || self.session.status.is_none();
         ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 1000 }));
     }
 
@@ -208,6 +227,7 @@ impl eframe::App for Gui {
             Page::Nodes => self.nodes_page(ui),
             Page::Images => self.images_page(ui),
             Page::Tools => self.tools_page(ui),
+            Page::Assistant => self.assistant_page(ui),
             Page::Settings => self.settings_page(ui),
         }
         self.confirm_dialog(ui.ctx());
@@ -231,6 +251,7 @@ impl Gui {
             (Page::Nodes, "Nodes", "🖧", settings::GREEN),
             (Page::Images, "Images", "📦", settings::ORANGE),
             (Page::Tools, "Tools", "🔧", settings::CYAN),
+            (Page::Assistant, "Assistant", "💬", settings::PINK),
             (Page::Settings, "Settings", "⚙", settings::PURPLE),
         ] {
             let active = self.page == page;
@@ -810,6 +831,82 @@ impl Gui {
         });
     }
 
+    fn assistant_page(&mut self, ui: &mut Ui) {
+        let pink = rgb(settings::PINK);
+        let busy = self.session.assistant.busy();
+        let bar = Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(18, 12));
+        egui::Panel::bottom("question").resizable(false).frame(bar).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+                let hint = "Ask, or say what to do. Shift+Enter for a new line";
+                let text = egui::TextEdit::multiline(&mut self.question).hint_text(hint).desired_rows(2).return_key(enter);
+                let input = ui.add(text.margin(Margin::symmetric(10, 7)).desired_width(ui.available_width() - 110.0));
+                let send = input.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                if busy {
+                    if ui.add(icon_button("⏹", ERROR, "Stop")).clicked() {
+                        self.session.assistant.stop();
+                    }
+                } else if (ui.add_enabled(!self.question.trim().is_empty(), filled_button("➡", "Send", pink)).clicked() || send)
+                    && !self.question.trim().is_empty()
+                {
+                    self.session.assistant.send(&std::mem::take(&mut self.question));
+                    input.request_focus();
+                }
+            });
+        });
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::same(18));
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Assistant");
+                ui.colored_label(MUTED, self.session.assistant_name());
+                if ui.link("Change").clicked() {
+                    self.page = Page::Settings;
+                    self.tab = settings::GROUPS.iter().position(|g| g.title == "Assistant").unwrap_or(0);
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let some = !self.session.assistant.items.is_empty();
+                    if ui.add_enabled(some && !self.session.assistant.changing(), icon_button("🗑", MUTED, "New conversation")).clicked() {
+                        self.session.assistant.clear();
+                    }
+                });
+            });
+            let mut decision = None;
+            egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                let assistant = &self.session.assistant;
+                if assistant.items.is_empty() {
+                    ui.colored_label(MUTED, ASSISTANT_INTRO);
+                }
+                for (i, item) in assistant.items.iter().enumerate() {
+                    match item {
+                        Item::User(text) => {
+                            card(ui, ACCENT, |ui| _ = ui.label(text));
+                        }
+                        Item::Model(text) => {
+                            card(ui, pink, |ui| _ = ui.label(text));
+                        }
+                        Item::Error(text) => _ = ui.colored_label(ERROR, text),
+                        Item::Command { call, state, output } => {
+                            let changes = if call.program == "settings" && *state == State::Asking { self.session.setting_changes(call) } else { vec![] };
+                            ui.push_id(i, |ui| decision = decision.or(command_card(ui, call, *state, output, &changes, self.session.running.is_none())));
+                        }
+                    }
+                }
+                if assistant.thinking() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.colored_label(MUTED, "Thinking...");
+                    });
+                }
+            });
+            match decision {
+                Some(true) => self.session.approve(),
+                Some(false) => self.session.assistant.refuse(),
+                None => {}
+            }
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut Ui) {
         self.session.load_offers();
         let form = match &mut self.form {
@@ -931,6 +1028,59 @@ impl Gui {
 }
 
 /// Returns true when Delete is pressed.
+/// A command of the assistant. Returns the decision of the user when it is made.
+fn command_card(ui: &mut Ui, call: &Call, state: State, output: &str, changes: &[String], idle: bool) -> Option<bool> {
+    let (color, word) = match state {
+        State::Waiting => (MUTED, "waiting"),
+        State::Asking if call.is_dangerous() => (ERROR, "deletes or replaces something: run it?"),
+        State::Asking => (WARN, "run it?"),
+        State::Running => (ACCENT, "running"),
+        State::Done => (OK, "done"),
+        State::Failed => (ERROR, "failed"),
+        State::Refused => (MUTED, "not run"),
+    };
+    let mut decision = None;
+    card(ui, color, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if state == State::Running {
+                ui.spinner();
+            }
+            ui.colored_label(color, word);
+            ui.colored_label(MUTED, &call.why);
+        });
+        ui.add(egui::Label::new(RichText::new(call.line()).monospace()).wrap());
+        changes.iter().for_each(|c| _ = ui.label(c));
+        if !call.input.is_empty() {
+            egui::CollapsingHeader::new("Input").default_open(state == State::Asking).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&call.input).monospace()).wrap());
+            });
+        }
+        if state == State::Asking {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle, filled_button("▶", "Run", color)).clicked() {
+                    decision = Some(true);
+                }
+                if ui.add(icon_button("✖", MUTED, "Do not run")).clicked() {
+                    decision = Some(false);
+                }
+                if !idle {
+                    ui.colored_label(MUTED, "Another action is running");
+                }
+            });
+        }
+        if !output.is_empty() {
+            let open = matches!(state, State::Running | State::Failed);
+            // Another id for each state, or it would stay open after the command is done.
+            egui::CollapsingHeader::new("Output").id_salt(open).default_open(open).show(ui, |ui| {
+                egui::ScrollArea::both().max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(output).monospace()).extend());
+                });
+            });
+        }
+    });
+    decision
+}
+
 fn node_card(ui: &mut Ui, node: &Node, idle: bool) -> bool {
     let color = match node.state() {
         "Ready" if node.problems.is_empty() => rgb(settings::BLUE),

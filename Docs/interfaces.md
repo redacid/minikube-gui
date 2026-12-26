@@ -36,13 +36,14 @@ One action runs at a time. Its output appears at the bottom of the window as it 
 | **Nodes** | Every node with its load; adding and deleting nodes |
 | **Images** | Images in the cluster and in the Docker of this computer |
 | **Tools** | Versions of [`kubectl`, `minikube`, `helm`, `k9s` and `virtctl`](tools.md), and of `mkctl` |
+| **Assistant** | [An AI assistant](assistant.md) that looks into the cluster and changes it when you agree |
 | **Settings** | All settings in tabs, with **Save**, **Revert** and **Load defaults** |
 
 The dot at the bottom left shows whether the cluster is running.
 
 Select text with the mouse and copy it with `Ctrl+C`. **Copy** above the output copies all of it.
 
-`mkctl gui --settings`, `--images`, `--nodes` and `--tools` open the window on that page.
+`mkctl gui --settings`, `--images`, `--nodes`, `--tools` and `--assistant` open the window on that page.
 
 ## Text interface
 
@@ -56,7 +57,7 @@ The last line always shows the keys that work now. `j` and `k` move like the arr
 |---|---|
 | `↑` `↓`, `Enter` | Choose an action and run it |
 | `Tab` | Settings |
-| `n`, `i`, `t` | Nodes, images, tools |
+| `n`, `i`, `t`, `a` | Nodes, images, tools, [assistant](assistant.md) |
 | `o` | Switch between details of the cluster and the output |
 | `u` | Check for a new version of `mkctl`, install it, and restart |
 | `PgUp` `PgDn` | Scroll |
@@ -109,6 +110,11 @@ from a template, `d` removes one from the settings and `Esc` finishes.
 ### Tools
 
 Type the beginning of a version to filter the list, `Enter` installs the chosen one. `Tab` goes to the next program.
+
+### Assistant
+
+Type a request, `Enter` sends it. `y` runs the command it shows, `n` does not. `s` stops the work, `F2` starts a new
+conversation, `Esc` goes back while the work goes on.
 
 ## Command line
 

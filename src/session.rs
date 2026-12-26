@@ -1,4 +1,6 @@
 //! State shared by the TUI and the GUI: one background action, its log, and periodic status.
+use crate::ai;
+use crate::assistant::{self, Assistant, Call};
 use crate::config::Config;
 use crate::images::{self, Images};
 use crate::offers::Offers;
@@ -50,6 +52,9 @@ pub struct Session {
     /// A new version was installed, this process is still the old one.
     pub updated: bool,
     update_at: Option<Instant>,
+    pub assistant: Assistant,
+    /// Settings were saved outside of the form that is open.
+    pub settings_changed: bool,
     facts: Option<Result<Facts, String>>,
     facts_id: usize,
     status_pending: bool,
@@ -61,7 +66,8 @@ pub struct Session {
 impl Session {
     pub fn new(config_path: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
-        Self { config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
+        let assistant = Assistant::new(config_path.clone(), "pkexec");
+        Self { assistant, settings_changed: false, config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
     }
 
     /// Read again for every use, so edits apply without a restart.
@@ -210,6 +216,9 @@ impl Session {
         if self.running.is_some() {
             return;
         }
+        if self.assistant.changing() {
+            return self.push("ERROR: the assistant is changing the cluster, wait until it is done".into());
+        }
         self.push(format!("== {}", action.title()));
         let cfg = match self.config() {
             Ok(cfg) => cfg,
@@ -227,8 +236,39 @@ impl Session {
         });
     }
 
+    /// Runs what the assistant proposed, but never together with another action.
+    pub fn approve(&mut self) {
+        if self.running.is_none() {
+            self.assistant.approve();
+        }
+    }
+
+    /// Who answers in the assistant.
+    pub fn assistant_name(&self) -> String {
+        self.config().map_or_else(|e| e, |cfg| ai::name(&cfg))
+    }
+
+    /// What a command of the assistant would change in the settings.
+    pub fn setting_changes(&self, call: &Call) -> Vec<String> {
+        self.config().map_or_else(|e| vec![e], |cfg| assistant::setting_changes(call, cfg))
+    }
+
+    /// Closing now would cut a change off in the middle.
+    pub fn changing(&self) -> bool {
+        self.running.is_some() || self.assistant.changing()
+    }
+
     /// Takes in finished work and refreshes the status when it is due. Call once per frame.
     pub fn poll(&mut self) {
+        self.assistant.poll();
+        if std::mem::take(&mut self.assistant.changed) {
+            self.settings_changed = true;
+            self.status_at = None;
+            self.offers = None;
+            if self.images.is_some() {
+                self.load_images();
+            }
+        }
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Facts(id, facts) if id == self.facts_id => self.facts = Some(facts),

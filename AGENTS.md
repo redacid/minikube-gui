@@ -10,6 +10,7 @@ The commands act on the developer's real cluster and computer.
 - Do not run these without being asked: `deploy`, `start`, `stop`, `destroy`, `node add`, `node remove`, `addons`,
   `storage`, `metrics`, `dns`, `token`, `disk-extend`, `install`, `update`, and `image` with anything but `list`. The same goes for
   `minikube` and `kubectl` commands that change something.
+- `ask` sends data to an AI provider and costs money: run it only to test the assistant, with a temporary cluster.
 - Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `update --check`, `versions`, `--help`.
 - To test cluster changes, use a separate profile through `--config FILE`, and delete it afterwards. Compare
   `~/.minikube/profiles/minikube/config.json` before and after. Do not run `dns` for a test profile: it changes the host.
@@ -55,6 +56,8 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; versions of kubectl, minikube, helm, k9s and virtctl; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
+| `src/assistant.rs` | The AI assistant: the conversation, which commands run at once, wait for the user or never run, the instructions for the model |
+| `src/ai.rs` | Models behind the assistant: Claude Code, Codex, the APIs of Anthropic and OpenAI |
 | `src/github.rs` | Requests to the API of GitHub: the token from the settings, the limit and what to say about it |
 | `src/offers.rs` | What a new cluster can be made of: published Kubernetes versions, and the VM image behind each choice |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
@@ -96,6 +99,9 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - Update the pages in `Docs`, and README.md for what it mentions, when behavior changes. README.md is the overview. Every
   page has a Ukrainian translation, `Docs/uk` and README.uk.md: change both. Names of buttons and fields stay in English there.
 - Pictures in `Docs/images` show a temporary cluster named `demo`. Never publish one with the data of a real cluster or host.
+
+- The model of the assistant only proposes. `assistant::check` refuses, `assistant::reads` lists what runs without a question: add
+  there only what cannot change, reveal or send anything, option by option. A new command of `mkctl` belongs into `check` and `prompt`.
 
 ## Things that are easy to get wrong
 

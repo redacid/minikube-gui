@@ -1,3 +1,4 @@
+use crate::ai;
 use crate::longhorn;
 use crate::storage::{self, StorageClass};
 use crate::vm_image;
@@ -43,6 +44,14 @@ pub struct Config {
     pub check_updates: bool,
     /// For more requests to GitHub than it allows without one. A secret: never print it.
     pub github_token: String,
+    /// Who answers in the assistant, see `ai::PROVIDERS`.
+    pub ai_provider: String,
+    /// Empty for the default of the provider.
+    pub ai_model: String,
+    /// Address of the API, empty for the official one.
+    pub ai_url: String,
+    /// Key of the API. A secret: never print it.
+    pub ai_key: String,
     pub storage_classes: Vec<StorageClass>,
     /// Install Longhorn as a part of `deploy`.
     pub longhorn: bool,
@@ -86,6 +95,10 @@ impl Default for Config {
             install_dir: "/usr/local/bin".into(),
             check_updates: true,
             github_token: String::new(),
+            ai_provider: "claude".into(),
+            ai_model: String::new(),
+            ai_url: String::new(),
+            ai_key: String::new(),
             storage_classes: storage::defaults(),
             longhorn: false,
             longhorn_version: longhorn::VERSION.into(),
@@ -162,6 +175,10 @@ impl Config {
         ensure!(is_dns_name(&self.profile), "invalid profile name {:?}", self.profile);
         ensure!(is_dns_name(&self.service_account), "invalid service account name {:?}", self.service_account);
         ensure!(crate::github::is_token(&self.github_token), "a GitHub token has only letters, digits and _");
+        ensure!(ai::PROVIDERS.contains(&self.ai_provider.as_str()), "ai_provider is one of {}", ai::PROVIDERS.join(", "));
+        ensure!(!self.ai_model.starts_with('-') && !self.ai_model.contains(char::is_whitespace), "invalid model {:?}", self.ai_model);
+        ensure!(self.ai_url.is_empty() || ai::is_url(&self.ai_url), "the address of the API starts with https:// or http://");
+        ensure!(ai::is_key(&self.ai_key), "the key of the API has a character that no key has");
         ensure!(is_dns_name(&self.kubernetes_version), "invalid Kubernetes version {:?}", self.kubernetes_version);
         ensure!(self.cpus > 0 && self.disk_gb > 0, "CPUs and disk size must be above zero");
         let unit = self.memory.trim_start_matches(|c: char| c.is_ascii_digit());

@@ -25,6 +25,7 @@ the background, tested with the `kvm2` driver.
 - **Longhorn and KubeVirt.** One setting takes a VM image that has what they need, with its checksum verified. Longhorn itself is one button.
 - **Any version of the tools.** Install a chosen `kubectl`, `minikube`, `helm`, `k9s` or `virtctl` with its checksum verified.
 - **Updates itself.** Looks for a new version every hour, verifies it and installs it when you agree.
+- **An assistant that asks first.** Say what you need; Claude Code, Codex or a model of your choice proposes the commands, you decide.
 
 ## Install
 
@@ -104,7 +105,8 @@ Also as a [site](https://redacid.github.io/minikube-gui/) with search.
 | [Cluster and nodes](Docs/cluster.md) | Deploy, state, nodes, disk, access, several clusters |
 | [Addons, storage, images](Docs/components.md) | Addons, storage classes and which volumes survive a restart, metrics, images |
 | [Host DNS](Docs/dns.md) | How `app.minikube` opens in the browser, what changes on the computer |
-| [kubectl and minikube](Docs/tools.md) | Versions, folders, which copy is used |
+| [Tools](Docs/tools.md) | Versions, folders, which copy is used |
+| [Assistant](Docs/assistant.md) | Choosing a model, what it may do, what it sends |
 | [Settings](Docs/settings.md) | Every setting and its key in the file |
 | [Commands](Docs/commands.md) | Every command and option |
 | [Troubleshooting](Docs/troubleshooting.md) | Symptoms and what to do, what `mkctl` changes on the computer |
