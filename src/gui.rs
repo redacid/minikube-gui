@@ -871,6 +871,7 @@ impl Gui {
                 });
             });
             let mut decision = None;
+            let page_height = ui.available_height();
             egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 let assistant = &self.session.assistant;
@@ -888,7 +889,7 @@ impl Gui {
                         Item::Error(text) => _ = ui.colored_label(ERROR, text),
                         Item::Command { call, state, output } => {
                             let changes = if call.program == "settings" && *state == State::Asking { self.session.setting_changes(call) } else { vec![] };
-                            ui.push_id(i, |ui| decision = decision.or(command_card(ui, call, *state, output, &changes, self.session.running.is_none())));
+                            ui.push_id(i, |ui| decision = decision.or(command_card(ui, call, *state, output, &changes, self.session.running.is_none(), page_height)));
                         }
                     }
                 }
@@ -1029,7 +1030,7 @@ impl Gui {
 
 /// Returns true when Delete is pressed.
 /// A command of the assistant. Returns the decision of the user when it is made.
-fn command_card(ui: &mut Ui, call: &Call, state: State, output: &str, changes: &[String], idle: bool) -> Option<bool> {
+fn command_card(ui: &mut Ui, call: &Call, state: State, output: &str, changes: &[String], idle: bool, page_height: f32) -> Option<bool> {
     let (color, word) = match state {
         State::Waiting => (MUTED, "waiting"),
         State::Asking if call.is_dangerous() => (ERROR, "deletes or replaces something: run it?"),
@@ -1072,7 +1073,11 @@ fn command_card(ui: &mut Ui, call: &Call, state: State, output: &str, changes: &
             let open = matches!(state, State::Running | State::Failed);
             // Another id for each state, or it would stay open after the command is done.
             egui::CollapsingHeader::new("Output").id_salt(open).default_open(open).show(ui, |ui| {
-                egui::ScrollArea::both().max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
+                // Grows with the text up to a part of the page, more while there is something to follow. Without the
+                // minimum it would take only what is left below it on the page, which is a few lines.
+                let height = (page_height * if state == State::Running { 0.7 } else { 0.5 }).max(160.0);
+                let area = egui::ScrollArea::both().max_height(height).min_scrolled_height(height);
+                area.auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(output).monospace()).extend());
                 });
             });

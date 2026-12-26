@@ -606,7 +606,7 @@ impl Tui {
         }
     }
 
-    fn assistant_lines(&self, width: usize) -> Vec<Line<'static>> {
+    fn assistant_lines(&self, width: usize, height: usize) -> Vec<Line<'static>> {
         let mut lines: Vec<Line> = vec![];
         let mut add = |text: &str, indent: &str, style: Style| {
             lines.extend(wrap(text, width.saturating_sub(indent.len())).into_iter().map(|l| Line::styled(format!("{indent}{l}"), style)));
@@ -637,7 +637,12 @@ impl Tui {
                     }
                     // The rest is what the model reads.
                     let rows: Vec<_> = output.lines().collect();
-                    let shown = if matches!(state, State::Running | State::Failed) { 12 } else { 0 };
+                    let shown = match state {
+                        // Room for the command itself and what follows it.
+                        State::Running => height.saturating_sub(8).max(6),
+                        State::Failed => (height / 2).max(6),
+                        _ => 0,
+                    };
                     add(&rows[rows.len().saturating_sub(shown)..].join("\n"), "    ", plain.dim());
                     add(&if call.why.is_empty() { word.to_string() } else { format!("{word}: {}", call.why) }, "  ", style);
                 }
@@ -657,7 +662,7 @@ What you write and what the commands print is sent to the model named above.", "
 
     fn draw_assistant(&mut self, f: &mut Frame) {
         let [body, input, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(3), Constraint::Length(1)]).areas(f.area());
-        let lines = self.assistant_lines(body.width.saturating_sub(2) as usize);
+        let lines = self.assistant_lines(body.width.saturating_sub(2) as usize, body.height as usize);
         let title = format!(" Assistant: {} ", self.session.assistant_name());
         let busy = self.session.assistant.busy();
         let asking = self.session.assistant.asking().is_some();
@@ -1358,6 +1363,17 @@ mod tests {
         assert!(screen(&mut app).contains("deletes or replaces something: run it? y/n: asked"));
         app.on_key(KeyCode::Esc);
         assert!(app.assistant.is_none());
+    }
+
+    #[test]
+    fn output_of_a_running_command_fills_the_screen() {
+        let mut app = Tui::new(Session::new(Some("/nonexistent/mkctl.toml".into())));
+        app.on_key(KeyCode::Char('a'));
+        let call = Call { program: "mkctl".into(), args: vec!["deploy".into()], ..Default::default() };
+        let output = (1..=60).map(|i| format!("row {i}\n")).collect();
+        app.session.assistant.items.push(Item::Command { call, state: State::Running, output });
+        let text = screen(&mut app);
+        assert!(text.contains("$ mkctl deploy") && text.contains("row 60") && text.contains("row 40") && text.contains("running"));
     }
 
     #[test]
