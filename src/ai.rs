@@ -117,6 +117,12 @@ fn output(cmd: Command, input: &str, cancel: &AtomicBool) -> (String, Result<()>
     (lines.into_inner().unwrap_or_else(|e| e.into_inner()), result)
 }
 
+/// Adds what the program printed, if it got as far as printing.
+fn explain(result: Result<()>, out: &str) -> Result<()> {
+    let why = last_lines(out);
+    if why.is_empty() { result } else { result.context(why) }
+}
+
 fn last_lines(text: &str) -> String {
     let lines: Vec<_> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(4)..].join("\n").chars().take(600).collect()
@@ -133,7 +139,7 @@ fn claude(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &A
     let (out, result) = output(cmd, &transcript(history), cancel);
     let answer = out.lines().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v["type"] == "result"));
     let Some(answer) = answer else {
-        result.with_context(|| last_lines(&out))?;
+        explain(result, &out)?;
         bail!("Claude Code gave no answer: {}", last_lines(&out));
     };
     if answer["is_error"] == true {
@@ -158,7 +164,7 @@ fn codex(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &At
     }
     cmd.arg("-");
     let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), cancel);
-    result.with_context(|| last_lines(&out))?;
+    explain(result, &out)?;
     std::fs::read_to_string(answer).context("Codex gave no answer")
 }
 
@@ -171,7 +177,7 @@ fn post(url: &str, headers: &[String], body: &Value, dir: &Path, cancel: &Atomic
     cmd.arg(format!("@{}", file.display())).args(["-w", "\n%{http_code}", url]);
     let headers: String = headers.iter().map(|h| format!("header = \"{h}\"\n")).collect();
     let (out, result) = output(cmd, &headers, cancel);
-    result.with_context(|| last_lines(&out))?;
+    explain(result, &out)?;
     let (text, status) = out.trim_end().rsplit_once('\n').context("the API gave no answer")?;
     let answer: Value = serde_json::from_str(text).unwrap_or_default();
     if status != "200" {
@@ -259,6 +265,13 @@ mod tests {
         assert_eq!((step.message.as_str(), step.commands[0].program.as_str()), ("ok {}", "helm"));
         assert!(parse("I cannot").unwrap_err().to_string().contains("I cannot"));
         assert!(parse("").is_err() && parse("} {").is_err());
+    }
+
+    #[test]
+    fn a_failure_is_explained_once() {
+        let failed = || Err(anyhow::anyhow!("claude is not installed"));
+        assert_eq!(format!("{:#}", explain(failed(), "\n").unwrap_err()), "claude is not installed");
+        assert!(format!("{:#}", explain(failed(), "no login").unwrap_err()).starts_with("no login: "));
     }
 
     #[test]
