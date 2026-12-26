@@ -360,9 +360,12 @@ impl Tui {
 
         let items = self.rows.iter().map(|(title, color, action)| match action {
             None => heading(title, *color),
-            Some(_) => ListItem::new(format!("  {title}")),
+            Some(action) => {
+                let icon = action.icon();
+                ListItem::new(Line::from(vec![format!("  {} ", icon.plain).fg(rgb(icon.color)), (*title).into()]))
+            }
         });
-        let list = List::new(items).block(block(" mkctl ")).highlight_style(Style::new().reversed());
+        let list = List::new(items).block(block(" mkctl ")).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)).bold());
         f.render_stateful_widget(list, menu, &mut self.list);
         f.render_widget(Paragraph::new(status).block(block(" Status ")), top);
         match self.details {

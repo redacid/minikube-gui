@@ -51,10 +51,11 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/run.rs` | `Runner` streams the output of a command; `capture` returns it quietly |
 | `src/root.rs` | Steps that need root |
 | `src/storage.rs` | Storage classes: editable fields, templates, validation, applying |
+| `src/longhorn.rs` | Longhorn: its release manifest with our settings put in, version checks, waiting until it is ready |
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; kubectl and minikube versions; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
-| `packaging/` | deb script, rpm spec, menu entry |
+| `packaging/` | deb script, rpm spec, menu entry, logo: `icon.svg`, and `icon.png` made from it with `inkscape packaging/icon.svg -w 256 -h 256 -o packaging/icon.png` |
 | `Docs/`, `Docs/uk/` | Documentation in English and Ukrainian, with the same file names. A test checks that both name every setting and command |
 | `mkdocs.yml`, `mkdocs.uk.yml`, `packaging/site/` | The site, one build for each language: theme, landing page, and `pages.py`, which makes pages from sections of README.md and README.uk.md. Renaming a section there means changing `pages.py` |
 | `CHANGELOG.md`, `packaging/changelog.sh` | Release notes, written from commit subjects by `make release` |
@@ -65,7 +66,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 
 ## How to add things
 
-- **Action:** a variant in `ops::Action`, its `title`, a `confirmation` if it loses data, its steps and
+- **Action:** a variant in `ops::Action`, its `title` and `icon`, a `confirmation` if it loses data, its steps and
   settings in `plan.rs` unless it only affects the cluster as a whole, a branch in `execute`, and a CLI command in
   `main.rs`. Add it to `MENU` to show it in the TUI and the GUI, unless a page of its own offers it.
 - **Setting for `minikube start`:** only a line in `settings::GROUPS`. A key that is not a field of `Config` is stored in
@@ -120,5 +121,6 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
   between them and keeps the addon off for the patched one, or minikube would bring its own back on the next start.
 - `minikube start` with other settings changes an existing cluster in place, so `deploy` refuses an existing profile.
 - `PATH` of a program started from a menu can differ from the one in a terminal.
+- Icons of buttons are characters of the fonts bundled with egui, which have only some. A test in `gui.rs` finds missing ones.
 - eframe and egui 0.38 differ from most examples online: `App::logic` and `App::ui`, and panels are shown inside a `Ui`.
   Check the documentation of the version in `Cargo.toml`.

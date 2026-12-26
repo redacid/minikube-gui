@@ -36,5 +36,7 @@ cp -r %{stage}/usr %{buildroot}/
 %files
 /usr/bin/mkctl
 /usr/share/applications/mkctl.desktop
+/usr/share/icons/hicolor/scalable/apps/mkctl.svg
+/usr/share/icons/hicolor/256x256/apps/mkctl.png
 %dir /usr/share/doc/mkctl
 %license /usr/share/doc/mkctl/copyright

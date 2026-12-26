@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="back" x2="0" y2="1"><stop stop-color="#1e2a4a"/><stop offset="1" stop-color="#0d1326"/></linearGradient>
+    <linearGradient id="top" x2="1"><stop stop-color="#67e8f9"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <linearGradient id="left" x2="0" y2="1"><stop stop-color="#3b82f6"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+    <linearGradient id="right" x2="0" y2="1"><stop stop-color="#4f46e5"/><stop offset="1" stop-color="#3730a3"/></linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#back)"/>
+  <!-- The cluster in one box: three nodes on its lid, a command prompt on its sides. -->
+  <g stroke-linejoin="round" stroke-width="2">
+    <path d="M32 7 54 19.500 32 32 10 19.500Z" fill="url(#top)" stroke="url(#top)"/>
+    <path d="M10 22.500 30.500 34.200V57L10 45Z" fill="url(#left)" stroke="url(#left)"/>
+    <path d="M54 22.500 33.500 34.200V57L54 45Z" fill="url(#right)" stroke="url(#right)"/>
+  </g>
+  <path d="M32 13.500 41.500 21.500 22.500 21.500Z" fill="none" stroke="#0e3a5c" stroke-width="2" stroke-linejoin="round"/>
+  <g fill="#0b2a4a"><ellipse cx="32" cy="13.500" rx="4" ry="2.700"/><ellipse cx="22.500" cy="21.500" rx="4" ry="2.700"/><ellipse cx="41.500" cy="21.500" rx="4" ry="2.700"/></g>
+  <path d="M15.500 32 24 42.500 15.500 44" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M39 47.300 48.500 41.900" fill="none" stroke="#4ade80" stroke-width="4" stroke-linecap="round"/>
+</svg>

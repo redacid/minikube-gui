@@ -8,7 +8,7 @@ use crate::settings::{self, Field, Form, GROUPS, Kind, Rgb, addon_hint, file_url
 use crate::storage::{self, StorageClass};
 use crate::tools::{self, ToolInfo};
 use anyhow::{Result, anyhow};
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align, AtomExt, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -47,6 +47,7 @@ struct ImagePicks {
 }
 
 struct Gui {
+    logo: egui::TextureHandle,
     session: Session,
     confirm: Option<(Action, String)>,
     /// Action whose plan is open on the cluster page, with its own copy of the settings.
@@ -66,8 +67,11 @@ struct Gui {
 }
 
 pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
+    let logo = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png"))?;
+    let picture = egui::ColorImage::from_rgba_unmultiplied([logo.width as usize, logo.height as usize], &logo.rgba);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 780.0]).with_min_inner_size([860.0, 520.0]),
+        // On Wayland the icon comes from the menu entry of this name.
+        viewport: egui::ViewportBuilder::default().with_icon(logo).with_app_id("mkctl").with_inner_size([1180.0, 780.0]).with_min_inner_size([860.0, 520.0]),
         ..Default::default()
     };
     let mut session = Session::new(config);
@@ -78,9 +82,11 @@ pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
         session.load_tools();
     }
     let form = session.form();
-    let app = Gui { session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
     let start = move |cc: &eframe::CreationContext<'_>| {
         apply_theme(&cc.egui_ctx);
+        let small = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        let logo = cc.egui_ctx.load_texture("logo", picture, small);
+        let app = Gui { logo, session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
     eframe::run_native("mkctl", options, Box::new(start)).map_err(|e| anyhow!("{e}"))
@@ -150,8 +156,19 @@ fn card(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) -> egui::Respons
     response
 }
 
-fn filled_button(text: &str, color: Color32) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(BACKGROUND).strong()).fill(color).stroke(Stroke::NONE)
+/// The icon in a place of the same width in every button, so that the texts line up.
+fn icon(icon: &str, color: Color32) -> egui::Atom<'static> {
+    RichText::new(icon).size(15.0).color(color).atom_size(Vec2::new(18.0, 16.0))
+}
+
+/// The font has the icons in one color only, so they are painted in `color`.
+fn icon_button(symbol: &str, color: Color32, text: &str) -> egui::Button<'static> {
+    egui::Button::new((icon(symbol, color), RichText::new(text)))
+}
+
+fn filled_button(symbol: &str, text: &str, color: Color32) -> egui::Button<'static> {
+    let text = RichText::new(text).color(BACKGROUND).strong();
+    egui::Button::new((icon(symbol, BACKGROUND), text)).fill(color).stroke(Stroke::NONE)
 }
 
 fn toggle(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) {
@@ -196,22 +213,28 @@ impl eframe::App for Gui {
 
 impl Gui {
     fn navigation(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("mkctl").size(26.0).strong().color(ACCENT));
-        ui.label(RichText::new("minikube manager").color(MUTED));
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(44.0)));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new("mkctl").size(24.0).strong().color(ACCENT));
+                ui.label(RichText::new("minikube manager").size(11.0).color(MUTED));
+            });
+        });
         ui.add_space(16.0);
         let unsaved = self.form.as_ref().is_ok_and(Form::dirty);
-        for (page, title) in [
-            (Page::Cluster, "Cluster"),
-            (Page::Nodes, "Nodes"),
-            (Page::Images, "Images"),
-            (Page::Tools, "Tools"),
-            (Page::Settings, "Settings"),
+        for (page, title, symbol, color) in [
+            (Page::Cluster, "Cluster", "🏠", settings::BLUE),
+            (Page::Nodes, "Nodes", "🖧", settings::GREEN),
+            (Page::Images, "Images", "📦", settings::ORANGE),
+            (Page::Tools, "Tools", "🔧", settings::CYAN),
+            (Page::Settings, "Settings", "⚙", settings::PURPLE),
         ] {
             let active = self.page == page;
             let title = if page == Page::Settings && unsaved { format!("{title}  •") } else { title.to_string() };
             let text = RichText::new(title).size(15.0).color(if active { ACCENT } else { TEXT });
             let fill = if active { tint(ACCENT, 0.18) } else { Color32::TRANSPARENT };
-            let button = egui::Button::new(text).fill(fill).stroke(Stroke::NONE).min_size(Vec2::new(162.0, 38.0));
+            let button = egui::Button::new((icon(symbol, rgb(color)), text, egui::Atom::grow())).fill(fill).stroke(Stroke::NONE).min_size(Vec2::new(162.0, 38.0));
             if ui.add(button).clicked() && !active {
                 self.page = page;
                 // Settings may change meanwhile, and this copy would undo that.
@@ -274,8 +297,8 @@ impl Gui {
         egui::Panel::bottom("review").resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let ready = matches!(plan, Some(Ok(_))) && self.session.running.is_none();
-                run = ui.add_enabled(ready, filled_button(action.title(), color)).clicked();
-                close = ui.button("Cancel").clicked();
+                run = ui.add_enabled(ready, filled_button(action.icon().symbol, action.title(), color)).clicked();
+                close = ui.add(icon_button("✖", WARN, "Cancel")).clicked();
                 if form.as_ref().is_ok_and(Form::dirty)
                     && let Ok(path) = self.session.save_path()
                 {
@@ -442,7 +465,7 @@ impl Gui {
                             ui.selectable_value(&mut new.control_plane, true, "Control plane")
                                 .on_disabled_hover_text("Needs a cluster deployed with high availability");
                         });
-                        if ui.add_enabled(idle, filled_button("Add", color)).clicked() {
+                        if ui.add_enabled(idle, filled_button("➕", "Add", color)).clicked() {
                             wanted = Some(Action::NodeAdd(*new));
                         }
                     });
@@ -520,7 +543,7 @@ impl Gui {
             let picks = &mut self.picks;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Images").size(22.0).strong());
-                refresh = ui.add_enabled(!self.session.images_loading, egui::Button::new("Refresh")).clicked();
+                refresh = ui.add_enabled(!self.session.images_loading, icon_button("🔄", rgb(settings::CYAN), "Refresh")).clicked();
                 if self.session.images_loading {
                     ui.spinner();
                 }
@@ -552,7 +575,7 @@ impl Gui {
                     card(&mut cols[0], color, |ui| {
                         ui.label(RichText::new("Pull from a registry").color(color).strong().size(15.0));
                         let hint = "nginx:1.29 or ghcr.io/owner/app:tag";
-                        if let Some(name) = text_and_button(ui, &mut picks.pull, hint, "Pull", idle) {
+                        if let Some(name) = text_and_button(ui, &mut picks.pull, hint, ("⬇", color, "Pull"), idle) {
                             wanted = Some(Action::ImagePull(name));
                         }
                     });
@@ -560,7 +583,7 @@ impl Gui {
                     card(&mut cols[1], color, |ui| {
                         ui.label(RichText::new("Load an archive (docker save)").color(color).strong().size(15.0));
                         let hint = "/path/to/image.tar";
-                        if let Some(path) = text_and_button(ui, &mut picks.archive, hint, "Load", idle) {
+                        if let Some(path) = text_and_button(ui, &mut picks.archive, hint, ("📦", color, "Load"), idle) {
                             wanted = Some(Action::ImageLoadArchive(path.into()));
                         }
                     });
@@ -581,7 +604,7 @@ impl Gui {
                         ui.label(RichText::new("Docker images on this host").color(color).strong().size(15.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let label = format!("Load selected ({})", chosen.len());
-                            if ui.add_enabled(idle && !chosen.is_empty(), filled_button(&label, color)).clicked() {
+                            if ui.add_enabled(idle && !chosen.is_empty(), filled_button("📥", &label, color)).clicked() {
                                 wanted = Some(Action::ImageLoad(chosen));
                             }
                         });
@@ -602,10 +625,10 @@ impl Gui {
                         ui.label(RichText::new(title).color(color).strong().size(15.0));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             let label = format!("Delete selected ({})", chosen.len());
-                            if ui.add_enabled(idle && !chosen.is_empty(), filled_button(&label, ERROR)).clicked() {
+                            if ui.add_enabled(idle && !chosen.is_empty(), filled_button("🗑", &label, ERROR)).clicked() {
                                 wanted = Some(Action::ImageRemove(chosen));
                             }
-                            if ui.add_enabled(unused().count() > 0, egui::Button::new("Select unused")).clicked() {
+                            if ui.add_enabled(unused().count() > 0, icon_button("☑", WARN, "Select unused")).clicked() {
                                 picks.cluster = unused().map(|i| i.id.clone()).collect();
                             }
                         });
@@ -631,7 +654,9 @@ impl Gui {
             card(ui, color, |ui| {
                 ui.label(RichText::new(*group).color(color).strong().size(15.0));
                 for action in *actions {
-                    let button = egui::Button::new(action.title()).min_size(Vec2::new(ui.available_width(), 30.0));
+                    let look = action.icon();
+                    let atoms = (icon(look.symbol, rgb(look.color)), RichText::new(action.title()), egui::Atom::grow());
+                    let button = egui::Button::new(atoms).min_size(Vec2::new(ui.available_width(), 30.0));
                     if ui.add_enabled(self.session.running.is_none(), button).clicked() {
                         wanted = Some(action.clone());
                     }
@@ -684,7 +709,7 @@ impl Gui {
                 ui.label(action.title());
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Copy").clicked() {
+                if ui.add(icon_button("🗐", ACCENT, "Copy")).clicked() {
                     ui.ctx().copy_text(self.session.log.join("\n"));
                 }
             });
@@ -723,7 +748,7 @@ impl Gui {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.heading("Cannot read the config");
                     ui.colored_label(ERROR, e.as_str());
-                    retry = ui.button("Try again").clicked();
+                    retry = ui.add(icon_button("🔄", rgb(settings::CYAN), "Try again")).clicked();
                 });
                 if retry {
                     self.form = self.session.form();
@@ -736,14 +761,14 @@ impl Gui {
         egui::Panel::bottom("save").resizable(false).frame(bar).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let dirty = form.dirty();
-                if ui.add_enabled(dirty, filled_button("Save", OK)).clicked() {
+                if ui.add_enabled(dirty, filled_button("💾", "Save", OK)).clicked() {
                     self.message = Some(self.session.save(form));
                 }
-                if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                if ui.add_enabled(dirty, icon_button("↩", WARN, "Revert")).clicked() {
                     form.revert();
                     self.message = None;
                 }
-                if ui.button("Load defaults").clicked() {
+                if ui.add(icon_button("⟲", rgb(settings::PURPLE), "Load defaults")).clicked() {
                     form.load_defaults();
                     self.message = None;
                 }
@@ -793,8 +818,8 @@ impl Gui {
                     ui.label(RichText::new(group.title).color(color).strong().size(17.0));
                     let fields: Vec<_> = group.fields.iter().collect();
                     browse = setting_fields(ui, &fields, form, color, &self.session.status);
-                    if group.fields.iter().any(|f| matches!(f.kind, Kind::Addons | Kind::StorageClasses)) {
-                        ui.colored_label(MUTED, "To bring changes into a running cluster, save and press the Apply button on the Cluster page.");
+                    if group.fields.iter().any(|f| matches!(f.kind, Kind::Addons | Kind::StorageClasses) || f.key == "longhorn") {
+                        ui.colored_label(MUTED, "To bring changes into a running cluster, save and press the button for them on the Cluster page.");
                     }
                 });
             });
@@ -814,10 +839,10 @@ impl Gui {
             ui.label(question);
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+                if ui.add(icon_button("✖", WARN, "Cancel")).clicked() {
                     answer = Some(false);
                 }
-                if ui.add(filled_button(action.title(), ERROR)).clicked() {
+                if ui.add(filled_button(action.icon().symbol, action.title(), ERROR)).clicked() {
                     answer = Some(true);
                 }
             });
@@ -851,7 +876,7 @@ fn node_card(ui: &mut Ui, node: &Node, idle: bool) -> bool {
                 if node.primary {
                     ui.colored_label(MUTED, "primary").on_hover_text("Goes away only with the whole cluster");
                 } else {
-                    delete = ui.add_enabled(idle, filled_button("Delete", ERROR)).clicked();
+                    delete = ui.add_enabled(idle, filled_button("🗑", "Delete", ERROR)).clicked();
                 }
             });
         });
@@ -898,12 +923,12 @@ fn section_card(ui: &mut Ui, section: &Section) {
 }
 
 /// Returns the text when the button is pressed.
-fn text_and_button(ui: &mut Ui, text: &mut String, hint: &str, button: &str, enabled: bool) -> Option<String> {
+fn text_and_button(ui: &mut Ui, text: &mut String, hint: &str, button: (&str, Color32, &str), enabled: bool) -> Option<String> {
     ui.horizontal(|ui| {
         let edit = egui::TextEdit::singleline(text).hint_text(hint).margin(Margin::symmetric(10, 7));
-        ui.add(edit.desired_width(ui.available_width() - 80.0));
+        ui.add(edit.desired_width(ui.available_width() - 106.0));
         let value = text.trim().to_string();
-        let clicked = ui.add_enabled(enabled && !value.is_empty(), egui::Button::new(button)).clicked();
+        let clicked = ui.add_enabled(enabled && !value.is_empty(), icon_button(button.0, button.1, button.2)).clicked();
         clicked.then_some(value)
     })
     .inner
@@ -1048,8 +1073,8 @@ fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: C
         Kind::Iso => {
             ui.horizontal(|ui| {
                 let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
-                ui.add(text.desired_width(width - 86.0)).labelled_by(label.id);
-                browse = ui.button("Open file").on_hover_text("Choose a local ISO image").clicked();
+                ui.add(text.desired_width(width - 122.0)).labelled_by(label.id);
+                browse = ui.add(icon_button("📂", rgb(settings::YELLOW), "Open file")).on_hover_text("Choose a local ISO image").clicked();
             });
         }
         Kind::Choice(options) => choice(ui, field, value, options, width),
@@ -1090,7 +1115,7 @@ fn class_editor(ui: &mut Ui, value: &mut String, addons: &str, color: Color32) {
                         ui.colored_label(color, "default");
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Remove").clicked() {
+                        if ui.add(icon_button("🗑", ERROR, "Remove")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -1104,9 +1129,9 @@ fn class_editor(ui: &mut Ui, value: &mut String, addons: &str, color: Color32) {
     if let Some(i) = remove {
         classes.remove(i);
     }
-    ui.menu_button("Add from a template", |ui| {
+    ui.menu_button((icon("➕", OK), "Add from a template"), |ui| {
         for (i, title) in storage::TEMPLATES.iter().enumerate() {
-            if ui.button(*title).clicked() {
+            if ui.add(icon_button("🗄", rgb(settings::PINK), title)).clicked() {
                 storage::add(&mut classes, i);
                 ui.close();
             }
@@ -1189,7 +1214,7 @@ fn tool_card(ui: &mut Ui, info: &ToolInfo, version: &mut String, color: Color32,
                     }
                 },
             );
-            install = ui.add_enabled(idle, filled_button("Install", color)).clicked();
+            install = ui.add_enabled(idle, filled_button("⬇", "Install", color)).clicked();
         });
         if let Err(e) = &info.available {
             ui.colored_label(WARN, format!("Cannot list versions, type one instead: {e}"));
@@ -1209,4 +1234,26 @@ fn choice(ui: &mut Ui, field: &Field, value: &mut String, options: &[&str], widt
             ui.selectable_value(value, option.to_string(), name(option));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A symbol the fonts do not have is shown as an empty box.
+    #[test]
+    fn the_fonts_have_every_icon() {
+        let source = include_str!("gui.rs").split("#[cfg(test)]").next().unwrap();
+        let quoted = source.split('"').filter(|s| s.chars().count() == 1 && !s.is_ascii());
+        let symbols: Vec<_> = quoted.chain(MENU.iter().flat_map(|m| m.2).map(|a| a.icon().symbol)).collect();
+        assert!(symbols.len() > 25);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::FontId::proportional(15.0);
+            for symbol in &symbols {
+                assert!(ui.fonts_mut(|f| f.has_glyphs(&font, symbol)), "no {symbol} in the fonts");
+            }
+        });
+        output.textures_delta.clear();
+    }
 }

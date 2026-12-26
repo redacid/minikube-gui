@@ -9,6 +9,8 @@ license = "MIT"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# Part of eframe, named only for the fonts with the icons of the buttons.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 ratatui = "0.30"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }

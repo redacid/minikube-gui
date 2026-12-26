@@ -1724,6 +1724,7 @@ dependencies = [
  "anyhow",
  "clap",
  "eframe",
+ "egui",
  "ratatui",
  "rfd",
  "serde",

@@ -62,6 +62,8 @@ stage: build
 	rm -rf $(STAGE)
 	install -Dm755 $(BIN) $(STAGE)/usr/bin/mkctl
 	install -Dm644 packaging/mkctl.desktop $(STAGE)/usr/share/applications/mkctl.desktop
+	install -Dm644 packaging/icon.svg $(STAGE)/usr/share/icons/hicolor/scalable/apps/mkctl.svg
+	install -Dm644 packaging/icon.png $(STAGE)/usr/share/icons/hicolor/256x256/apps/mkctl.png
 	install -Dm644 LICENSE $(STAGE)/usr/share/doc/mkctl/copyright
 
 ## Build the Debian and Ubuntu package in target/dist

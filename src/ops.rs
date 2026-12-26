@@ -9,7 +9,7 @@ use crate::run::{Runner, capture};
 use crate::storage;
 use crate::vm_image;
 use crate::tools::{self, Tool};
-use crate::settings::{BLUE, CYAN, ORANGE, RED, Rgb, YELLOW};
+use crate::settings::{BLUE, CYAN, GREEN, ORANGE, PINK, PURPLE, RED, Rgb, SLATE, TEAL, YELLOW};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -46,6 +46,15 @@ pub enum Action {
     ImageLoad(Vec<String>),
     ImageLoadArchive(PathBuf),
     ImageRemove(Vec<Image>),
+}
+
+/// How an action looks in the interfaces.
+pub struct Icon {
+    /// In the fonts of the window. A test checks it.
+    pub symbol: &'static str,
+    /// For terminals: one cell wide and in most fonts.
+    pub plain: &'static str,
+    pub color: Rgb,
 }
 
 /// Drivers that do not start VMs of minikube.
@@ -87,6 +96,29 @@ impl Action {
             Self::ImageLoadArchive(_) => "Load image archive",
             Self::ImageRemove(_) => "Delete images",
         }
+    }
+
+    pub fn icon(&self) -> Icon {
+        let (symbol, plain, color) = match self {
+            Self::Deploy => ("🚀", "✚", BLUE),
+            Self::Start => ("▶", "▶", GREEN),
+            Self::Stop => ("⏹", "■", ORANGE),
+            Self::Destroy | Self::NodeRemove(_) | Self::ImageRemove(_) => ("🗑", "✖", RED),
+            Self::NodeAdd(_) => ("➕", "✚", GREEN),
+            Self::Addons => ("🔌", "◆", YELLOW),
+            Self::StorageClasses => ("🗄", "≡", PINK),
+            Self::Longhorn => ("🐮", "●", TEAL),
+            Self::MetricsServer => ("📊", "▲", ORANGE),
+            Self::DnsSetup => ("🌐", "◎", CYAN),
+            Self::DnsRestore => ("↩", "↩", SLATE),
+            Self::ServiceAccount => ("🔑", "◇", YELLOW),
+            Self::ApiCheck => ("✔", "✔", GREEN),
+            Self::DiskExtend { .. } => ("💽", "↑", PURPLE),
+            Self::InstallTools(_) | Self::ImagePull(_) => ("⬇", "↓", CYAN),
+            Self::ImageLoad(_) => ("📥", "↓", ORANGE),
+            Self::ImageLoadArchive(_) => ("📦", "↓", PURPLE),
+        };
+        Icon { symbol, plain, color }
     }
 
     /// Question to ask first, for actions that lose data or are hard to undo.
