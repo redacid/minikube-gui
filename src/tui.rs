@@ -1,3 +1,4 @@
+use crate::ai::Model;
 use crate::assistant::{Item, State};
 use crate::github;
 use crate::images::{Images, NoImages, human_size};
@@ -91,6 +92,9 @@ struct Settings {
     addons: Option<(Vec<String>, ListState)>,
     /// Versions of Kubernetes, while the list to choose from is open.
     versions: Option<(Vec<String>, ListState)>,
+    models: Option<(Vec<Model>, ListState)>,
+    /// The list of models opens as soon as it is read.
+    models_wanted: bool,
     /// Editor of the storage classes while it is open.
     classes: Option<ClassPage>,
     message: String,
@@ -396,6 +400,7 @@ impl Tui {
         }
         if self.settings.open {
             self.session.load_offers();
+            self.settings.show_models(&self.session);
             return self.settings.draw(f, self.session.offers.as_ref());
         }
         if self.review.is_some() {
@@ -917,12 +922,12 @@ const LIST_SEPARATOR: &str = "; ";
 impl Settings {
     fn new(form: Result<Form, String>, rows: Vec<Row<&'static Field>>) -> Self {
         let list = ListState::default().with_selected(Some(1));
-        Self { open: false, form, list, rows, editing: None, addons: None, versions: None, classes: None, message: String::new() }
+        Self { open: false, form, list, rows, editing: None, addons: None, versions: None, models: None, models_wanted: false, classes: None, message: String::new() }
     }
 
     /// Keys go to a text or a list that is open inside the page.
     fn is_editing(&self) -> bool {
-        self.editing.is_some() || self.addons.is_some() || self.versions.is_some() || self.classes.is_some()
+        self.editing.is_some() || self.addons.is_some() || self.versions.is_some() || self.models.is_some() || self.classes.is_some()
     }
 
     fn on_key(&mut self, key: KeyCode, session: &mut Session) {
@@ -965,6 +970,26 @@ impl Settings {
             }
             return;
         }
+        if let Some((models, list)) = &mut self.models {
+            let (i, last) = (list.selected().unwrap_or(0), models.len() - 1);
+            match key {
+                KeyCode::Down | KeyCode::Char('j') => list.select(Some((i + 1).min(last))),
+                KeyCode::Up | KeyCode::Char('k') => list.select(Some(i.saturating_sub(1))),
+                KeyCode::PageDown => list.select(Some((i + 10).min(last))),
+                KeyCode::PageUp => list.select(Some(i.saturating_sub(10))),
+                KeyCode::Enter => {
+                    *value = models[i].id.clone();
+                    self.models = None;
+                }
+                KeyCode::Char('e') => {
+                    self.editing = Some(value.clone());
+                    self.models = None;
+                }
+                KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => self.models = None,
+                _ => {}
+            }
+            return;
+        }
         if let Some(text) = &mut self.editing {
             match key {
                 KeyCode::Char(c) => text.push(c),
@@ -986,6 +1011,7 @@ impl Settings {
             return;
         }
         self.message.clear();
+        self.models_wanted = false;
         match key {
             KeyCode::Tab | KeyCode::Esc | KeyCode::Char('q') => self.open = false,
             KeyCode::Down | KeyCode::Char('j') => select(&mut self.list, &self.rows, 1),
@@ -1018,6 +1044,14 @@ impl Settings {
                     Some(Err(e)) => self.message = format!("ERROR: cannot list the versions: {e}"),
                     None => self.message = "Still reading the versions, try again".into(),
                 },
+                Kind::Model if !matches!(key, KeyCode::Left | KeyCode::Right) => {
+                    self.models_wanted = true;
+                    // After an error it is asked again.
+                    if !matches!(session.models(form), Some(Ok(_))) {
+                        session.load_models(form);
+                        self.message = "Asking which models there are...".into();
+                    }
+                }
                 Kind::StorageClasses => self.classes = Some(ClassPage::default()),
                 Kind::Switch(_) => *value = (value != "true").to_string(),
                 Kind::InstallDir if key != KeyCode::Enter => {
@@ -1027,13 +1061,38 @@ impl Settings {
                         cycle(value, &dirs, key == KeyCode::Left);
                     }
                 }
-                Kind::Choice(options) => cycle(value, options, key == KeyCode::Left),
+                Kind::Choice(options) => {
+                    cycle(value, options, key == KeyCode::Left);
+                    // A model of one provider means nothing to another.
+                    if field.key == "ai_provider" {
+                        form.values.insert("ai_model", String::new());
+                    }
+                }
                 Kind::Suggest(options) if key != KeyCode::Enter => cycle(value, options, key == KeyCode::Left),
                 _ if matches!(key, KeyCode::Left | KeyCode::Right) => {}
                 Kind::Secret => self.editing = Some(String::new()),
                 _ => self.editing = Some(value.replace('\n', LIST_SEPARATOR)),
             },
             _ => {}
+        }
+    }
+
+    /// Opens the list of models that was asked for, or the field to type a name if there is no list.
+    fn show_models(&mut self, session: &Session) {
+        let Ok(form) = &self.form else { return };
+        let Some(models) = session.models(form).filter(|_| self.models_wanted) else { return };
+        self.models_wanted = false;
+        let value = &form.values["ai_model"];
+        match models {
+            Ok(models) => {
+                let now = models.iter().position(|m| m.id == *value).unwrap_or(0);
+                self.models = Some((models.clone(), ListState::default().with_selected(Some(now))));
+                self.message.clear();
+            }
+            Err(e) => {
+                self.message = format!("ERROR: cannot list the models, type a name: {}", e.replace('\n', " "));
+                self.editing = Some(value.clone());
+            }
         }
     }
 
@@ -1116,6 +1175,7 @@ impl Settings {
         let hint = match &self.editing {
             _ if self.addons.is_some() => " Up/Down select  Space tick  Enter done",
             _ if self.versions.is_some() => " Up/Down PgUp/PgDn select  Enter choose  Esc cancel",
+            _ if self.models.is_some() => " Up/Down PgUp/PgDn select  Enter choose  e type another name  Esc cancel",
             Some(_) => " Type the value (separate list items with ;)  Enter accept  Esc cancel",
             None => keys,
         };
@@ -1140,6 +1200,15 @@ impl Settings {
             f.render_widget(Clear, area);
             let items = List::new(versions.iter().map(|v| format!(" {v}")));
             let items = items.block(block(" Kubernetes versions ")).highlight_style(Style::new().reversed());
+            f.render_stateful_widget(items, area, list);
+        }
+        if let Some((models, list)) = &mut self.models {
+            let lines: Vec<_> = models.iter().map(|m| format!(" {} ", m.line())).collect();
+            let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u16 + 2;
+            let [area] = Layout::horizontal([Constraint::Max(width)]).flex(Flex::Center).areas(body);
+            let [area] = Layout::vertical([Constraint::Max(models.len() as u16 + 2)]).flex(Flex::Center).areas(area);
+            f.render_widget(Clear, area);
+            let items = List::new(lines).block(block(" Models ")).highlight_style(Style::new().reversed());
             f.render_stateful_widget(items, area, list);
         }
     }
@@ -1374,6 +1443,40 @@ mod tests {
         app.session.assistant.items.push(Item::Command { call, state: State::Running, output });
         let text = screen(&mut app);
         assert!(text.contains("$ mkctl deploy") && text.contains("row 60") && text.contains("row 40") && text.contains("running"));
+    }
+
+    #[test]
+    fn a_model_is_chosen_from_the_list_or_typed() {
+        let mut app = Tui::new(Session::new(None));
+        let mut form = Form::new(crate::config::Config::default());
+        form.values.insert("ai_model", "small".into());
+        app.settings.form = Ok(form);
+        app.settings.open = true;
+        let row = |key: &str, app: &Tui| app.settings.rows.iter().position(|r| r.2.is_some_and(|f| f.key == key));
+        let model = |id: &str, about: &str| Model { id: id.into(), about: about.into() };
+        let value = |app: &Tui| app.settings.form.as_ref().unwrap().values["ai_model"].clone();
+        app.session.set_models(app.settings.form.as_ref().unwrap(), Ok(vec![model("", "Large"), model("small", "Fast"), model("large", "Best")]));
+        app.settings.list.select(row("ai_model", &app));
+        app.on_key(KeyCode::Enter);
+        let text = screen(&mut app);
+        assert!(text.contains("default: Large") && text.contains("small: Fast") && text.contains("e type another name"));
+        app.on_key(KeyCode::Down);
+        app.on_key(KeyCode::Enter);
+        assert_eq!(value(&app), "large");
+        app.on_key(KeyCode::Enter);
+        screen(&mut app);
+        for key in [KeyCode::Char('e'), KeyCode::Char('2'), KeyCode::Enter] {
+            app.on_key(key);
+        }
+        assert_eq!(value(&app), "large2");
+        // Without a list the name can be typed at once.
+        app.session.set_models(app.settings.form.as_ref().unwrap(), Err("no network".into()));
+        app.settings.models_wanted = true;
+        assert!(screen(&mut app).contains("cannot list the models, type a name: no network") && app.settings.editing.is_some());
+        app.on_key(KeyCode::Esc);
+        app.settings.list.select(row("ai_provider", &app));
+        app.on_key(KeyCode::Right);
+        assert_eq!(value(&app), "");
     }
 
     #[test]

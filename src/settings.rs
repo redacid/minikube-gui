@@ -40,6 +40,8 @@ pub enum Kind {
     InstallDir,
     /// Text that is not shown.
     Secret,
+    /// A model of the assistant, typed or chosen from what the provider has, see `ai::models`.
+    Model,
     /// One of the published versions, see `offers`.
     KubernetesVersion,
     /// `StorageClass` items as JSON.
@@ -189,7 +191,7 @@ pub const GROUPS: &[Group] = &[
     ]},
     Group { title: "Assistant", color: PINK, fields: &[
         f("ai_provider", "Who answers: Claude Code, Codex, or an API", "", Choice(&ai::PROVIDERS)),
-        f("ai_model", "Model", "default of the provider", Text),
+        f("ai_model", "Model", "default of the provider", Model),
         f("ai_url", "Address of the API", "official, or http://localhost:11434/v1", Text),
         f("ai_key", "Key of the API", "not needed for Claude Code and Codex", Secret),
     ] },

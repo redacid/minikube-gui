@@ -78,6 +78,9 @@ enum Cmd {
     Ask {
         /// The request; without it a conversation is started
         text: Vec<String>,
+        /// List the models of the chosen provider, for ai_model in the settings
+        #[arg(long, conflicts_with = "text")]
+        models: bool,
     },
     /// Show cluster state and differences from the config
     Status,
@@ -249,7 +252,13 @@ fn run(cli: Cli) -> Result<()> {
             };
             return gui::run(cli.config, page);
         },
-        Cmd::Ask { text } => return ask(cli.config, &text.join(" "), runner.elevate),
+        Cmd::Ask { models: true, .. } => {
+            for model in ai::models(&Config::load(cli.config.as_deref())?)? {
+                println!("{}", model.line());
+            }
+            return Ok(());
+        }
+        Cmd::Ask { text, .. } => return ask(cli.config, &text.join(" "), runner.elevate),
         Cmd::Status => return print_status(&Config::load(cli.config.as_deref())?),
         Cmd::Config => {
             let mut cfg = Config::load(cli.config.as_deref())?;

@@ -1,3 +1,4 @@
+use crate::ai::Model;
 use crate::assistant::{Call, Item, State};
 use crate::github;
 use crate::images::{NoImages, human_size};
@@ -425,7 +426,7 @@ impl Gui {
             card(ui, color, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
                 ui.label(RichText::new("Settings").strong());
-                setting_fields(ui, &fields, form, color, &self.session.status, None);
+                setting_fields(ui, &fields, form, color, &self.session.status, None, &[]);
                 if let Action::DiskExtend { backup, .. } = action {
                     ui.horizontal(|ui| {
                         toggle(ui, backup, "Back up the disk first", color);
@@ -995,7 +996,15 @@ impl Gui {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     ui.label(RichText::new(group.title).color(color).strong().size(17.0));
                     let fields: Vec<_> = group.fields.iter().collect();
-                    browse = setting_fields(ui, &fields, form, color, &self.session.status, self.session.offers.as_ref());
+                    let has_model = fields.iter().any(|f| f.kind == Kind::Model);
+                    if has_model {
+                        self.session.offer_models(form);
+                    }
+                    let models = self.session.models(form).and_then(|m| m.as_ref().ok()).map_or(&[][..], Vec::as_slice);
+                    browse = setting_fields(ui, &fields, form, color, &self.session.status, self.session.offers.as_ref(), models);
+                    if has_model {
+                        models_line(ui, form, &mut self.session);
+                    }
                     if group.fields.iter().any(|f| matches!(f.kind, Kind::Addons | Kind::StorageClasses) || f.key == "longhorn") {
                         ui.colored_label(MUTED, "To bring changes into a running cluster, save and press the button for them on the Cluster page.");
                     }
@@ -1205,6 +1214,7 @@ fn setting_fields(
     color: Color32,
     status: &Option<Result<Status, String>>,
     offers: Option<&Offers>,
+    models: &[Model],
 ) -> bool {
     let is_wide = |f: &&&Field| matches!(f.kind, Kind::Addons | Kind::InstallDir | Kind::StorageClasses);
     let (wide, narrow): (Vec<&Field>, Vec<&Field>) = fields.iter().partition(is_wide);
@@ -1219,13 +1229,14 @@ fn setting_fields(
         }
     }
     let iso = form.values["iso_url"].clone();
+    let provider = form.values["ai_provider"].clone();
     let mut browse = false;
     for pair in narrow.chunks(2) {
         ui.columns(2, |cols| {
             for (col, field) in cols.iter_mut().zip(pair) {
                 let changed = form.is_changed(field.key);
                 let value = form.values.get_mut(field.key).expect("every field has a value");
-                browse |= input(col, field, value, changed, color, offers);
+                browse |= input(col, field, value, changed, color, offers, models);
             }
         });
         if pair.iter().any(|f| f.key == "github_token")
@@ -1249,6 +1260,10 @@ fn setting_fields(
     }
     if form.values["iso_url"] != iso {
         form.set_iso(form.values["iso_url"].clone());
+    }
+    // A model of one provider means nothing to another.
+    if form.values["ai_provider"] != provider {
+        form.values.insert("ai_model", String::new());
     }
     browse
 }
@@ -1303,7 +1318,15 @@ fn addon_picker(
 
 /// One setting: its label, with a dot if changed, and the control for its kind. Returns true when
 /// the button to choose a file is pressed.
-fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32, offers: Option<&Offers>) -> bool {
+fn input(
+    ui: &mut Ui,
+    field: &Field,
+    value: &mut String,
+    changed: bool,
+    color: Color32,
+    offers: Option<&Offers>,
+    models: &[Model],
+) -> bool {
     ui.spacing_mut().item_spacing.y = 5.0;
     let label = if changed {
         RichText::new(format!("{}  •", field.label)).color(color)
@@ -1343,6 +1366,21 @@ fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: C
                 choice(ui, field, value, options, 110.0);
             });
         }
+        Kind::Model => {
+            ui.horizontal(|ui| {
+                let text = egui::TextEdit::singleline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
+                ui.add(text.desired_width(width - 150.0)).labelled_by(label.id);
+                let list = egui::ComboBox::from_id_salt(field.key).width(110.0).height(320.0).selected_text("Choose");
+                ui.add_enabled_ui(!models.is_empty(), |ui| {
+                    list.show_ui(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        for model in models {
+                            ui.selectable_value(value, model.id.clone(), model.line());
+                        }
+                    });
+                });
+            });
+        }
         Kind::List => {
             let rows = value.lines().count().clamp(2, 8);
             let text = egui::TextEdit::multiline(value).hint_text(hint).margin(Margin::symmetric(10, 7));
@@ -1355,6 +1393,27 @@ fn input(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: C
         }
     }
     browse
+}
+
+/// Where the list of models comes from, and what went wrong with it.
+fn models_line(ui: &mut Ui, form: &Form, session: &mut Session) {
+    let loading = session.models_loading(form);
+    let chosen = &form.values["ai_model"];
+    let (color, text) = match session.models(form) {
+        _ if loading => (MUTED, "Asking which models there are...".into()),
+        None => (MUTED, "Read the list to choose from the models of this provider".into()),
+        Some(Err(e)) => (ERROR, format!("Cannot list the models, type a name instead: {e}")),
+        Some(Ok(models)) if !chosen.is_empty() && !models.iter().any(|m| m.id == *chosen) => {
+            (WARN, format!("The provider does not list {chosen}. It may still know it"))
+        }
+        Some(Ok(models)) => (MUTED, format!("{} models to choose from", models.iter().filter(|m| !m.id.is_empty()).count())),
+    };
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!loading, icon_button("🔄", rgb(settings::CYAN), "Read the list")).clicked() {
+            session.load_models(form);
+        }
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+    });
 }
 
 /// Storage classes with a checkbox each; a click on the triangle opens the fields of a class.
@@ -1408,7 +1467,7 @@ fn class_fields(ui: &mut Ui, class: &mut StorageClass, color: Color32) {
         ui.columns(2, |cols| {
             for (col, field) in cols.iter_mut().zip(pair) {
                 let mut text = class.get(field.key);
-                input(col, field, &mut text, false, color, None);
+                input(col, field, &mut text, false, color, None, &[]);
                 class.set(field.key, &text);
             }
         });
@@ -1417,7 +1476,7 @@ fn class_fields(ui: &mut Ui, class: &mut StorageClass, color: Color32) {
 
 /// A folder to type or pick from the ones searched for commands, listed in search order.
 fn dir_picker(ui: &mut Ui, field: &Field, value: &mut String, changed: bool, color: Color32) {
-    input(ui, field, value, changed, color, None);
+    input(ui, field, value, changed, color, None, &[]);
     let dirs = tools::search_dirs();
     for warning in tools::dir_warnings(&dirs, value) {
         ui.colored_label(WARN, warning);

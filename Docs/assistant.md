@@ -32,6 +32,13 @@ In the settings, on the tab [Assistant](settings.md#assistant):
 | `anthropic` | A key of the Anthropic API |
 | `openai` | The address of an API compatible with OpenAI, the name of a model, and a key if the server wants one. Works with Ollama, LM Studio and others on your computer |
 
+`mkctl` asks the chosen provider which models it has: Claude Code and Codex on this computer, or the API at the address in the
+settings. In the window press **Choose** next to **Model**, in the text interface `Enter` on it; `mkctl ask --models` prints the
+list. A name that is not in the list can be typed. Another provider clears the model.
+
+After you changed the provider, the address or the key of an API, press **Read the list**: it sends the key to that address.
+Asking for the list uses no model and costs nothing.
+
 Claude Code and Codex use your subscription or account there, the APIs bill your key. A small local model may not manage the
 form of the answers.
 

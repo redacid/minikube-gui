@@ -12,6 +12,8 @@ use std::time::Duration;
 pub const PROVIDERS: [&str; 4] = ["claude", "codex", "anthropic", "openai"];
 const ANTHROPIC_MODEL: &str = "claude-opus-5-6";
 const TIME: Duration = Duration::from_secs(15 * 60);
+/// For a list of models, which costs the provider no thinking.
+const LIST_TIME: Duration = Duration::from_secs(40);
 
 /// Who gets the conversation, to be shown to the user.
 pub fn name(cfg: &Config) -> String {
@@ -107,9 +109,9 @@ fn agent(program: &str) -> Command {
 }
 
 /// Output of the program, also when it fails: then it says why.
-fn output(cmd: Command, input: &str, cancel: &AtomicBool) -> (String, Result<()>) {
+fn output(cmd: Command, input: &str, time: Duration, cancel: &AtomicBool) -> (String, Result<()>) {
     let lines = Mutex::new(String::new());
-    let result = run(cmd, Some(input), true, TIME, cancel, &|line| {
+    let result = run(cmd, Some(input), true, time, cancel, &|line| {
         let mut all = lines.lock().unwrap_or_else(|e| e.into_inner());
         all.push_str(&line);
         all.push('\n');
@@ -136,7 +138,7 @@ fn claude(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &A
     if !cfg.ai_model.is_empty() {
         cmd.args(["--model", &cfg.ai_model]);
     }
-    let (out, result) = output(cmd, &transcript(history), cancel);
+    let (out, result) = output(cmd, &transcript(history), TIME, cancel);
     let answer = out.lines().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v["type"] == "result"));
     let Some(answer) = answer else {
         explain(result, &out)?;
@@ -163,20 +165,25 @@ fn codex(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &At
         cmd.args(["--model", &cfg.ai_model]);
     }
     cmd.arg("-");
-    let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), cancel);
+    let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), TIME, cancel);
     explain(result, &out)?;
     std::fs::read_to_string(answer).context("Codex gave no answer")
 }
 
-/// Sends JSON with curl. The key goes through stdin and the body through a private file.
+/// Sends JSON with curl. The body goes through a private file.
 fn post(url: &str, headers: &[String], body: &Value, dir: &Path, cancel: &AtomicBool) -> Result<Value> {
     let file = dir.join("body.json");
     std::fs::write(&file, body.to_string())?;
     let mut cmd = Command::new("curl");
-    cmd.args(["-sS", "--max-time", "900", "-K", "-", "-H", "content-type: application/json", "--data-binary"]);
-    cmd.arg(format!("@{}", file.display())).args(["-w", "\n%{http_code}", url]);
+    cmd.args(["-H", "content-type: application/json", "--data-binary"]).arg(format!("@{}", file.display()));
+    request(cmd, url, headers, TIME, cancel)
+}
+
+/// Runs a prepared curl. The key goes through stdin.
+fn request(mut cmd: Command, url: &str, headers: &[String], time: Duration, cancel: &AtomicBool) -> Result<Value> {
+    cmd.args(["-sS", "--max-time", &time.as_secs().to_string(), "-K", "-", "-w", "\n%{http_code}", url]);
     let headers: String = headers.iter().map(|h| format!("header = \"{h}\"\n")).collect();
-    let (out, result) = output(cmd, &headers, cancel);
+    let (out, result) = output(cmd, &headers, time, cancel);
     explain(result, &out)?;
     let (text, status) = out.trim_end().rsplit_once('\n').context("the API gave no answer")?;
     let answer: Value = serde_json::from_str(text).unwrap_or_default();
@@ -193,15 +200,24 @@ fn base<'a>(cfg: &'a Config, default: &'a str) -> &'a str {
     if cfg.ai_url.is_empty() { default } else { cfg.ai_url.trim_end_matches('/') }
 }
 
+fn anthropic_headers(cfg: &Config) -> Result<Vec<String>> {
+    ensure!(!cfg.ai_key.is_empty(), "the Anthropic API needs a key: add it in the settings, on the Assistant tab");
+    Ok(vec![format!("x-api-key: {}", cfg.ai_key), "anthropic-version: 2023-06-01".into()])
+}
+
+/// Servers on this computer need no key.
+fn openai_headers(cfg: &Config) -> Vec<String> {
+    Some(&cfg.ai_key).filter(|k| !k.is_empty()).map(|k| format!("authorization: Bearer {k}")).into_iter().collect()
+}
+
 fn turns(history: &[String]) -> Vec<Value> {
     let role = |i| if i % 2 == 0 { "user" } else { "assistant" };
     history.iter().enumerate().map(|(i, text)| json!({"role": role(i), "content": text})).collect()
 }
 
 fn anthropic(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool) -> Result<String> {
-    ensure!(!cfg.ai_key.is_empty(), "the Anthropic API needs a key: add it in the settings, on the Assistant tab");
+    let mut headers = anthropic_headers(cfg)?;
     let model = if cfg.ai_model.is_empty() { ANTHROPIC_MODEL } else { &cfg.ai_model };
-    let mut headers = vec![format!("x-api-key: {}", cfg.ai_key), "anthropic-version: 2023-06-01".into()];
     let mut body = json!({
         "model": model,
         "max_tokens": 16000,
@@ -236,13 +252,95 @@ fn openai(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &A
     ensure!(!cfg.ai_model.is_empty(), "choose the model in the settings, on the Assistant tab");
     let mut messages = vec![json!({"role": "system", "content": system})];
     messages.extend(turns(history));
-    // Servers on this computer need no key.
-    let headers: Vec<_> = Some(&cfg.ai_key).filter(|k| !k.is_empty()).map(|k| format!("authorization: Bearer {k}")).into_iter().collect();
     let body = json!({"model": cfg.ai_model, "messages": messages});
-    let answer = post(&format!("{}/chat/completions", base(cfg, "https://api.openai.com/v1")), &headers, &body, dir, cancel)?;
+    let answer = post(&format!("{}/chat/completions", base(cfg, "https://api.openai.com/v1")), &openai_headers(cfg), &body, dir, cancel)?;
     let choice = &answer["choices"][0];
     ensure!(choice["finish_reason"] != "length", "the answer was too long, ask for a smaller step");
     choice["message"]["content"].as_str().map(String::from).context("the API gave no answer")
+}
+
+/// A model to choose. The empty name stands for the default of the provider.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub about: String,
+}
+
+impl Model {
+    pub fn line(&self) -> String {
+        let id = if self.id.is_empty() { "default" } else { &self.id };
+        if self.about.is_empty() { id.into() } else { format!("{id}: {}", self.about) }
+    }
+}
+
+/// Asks the provider which models it has. No model is used for that.
+pub fn models(cfg: &Config) -> Result<Vec<Model>> {
+    let (dir, cancel) = (TempDir::new()?, AtomicBool::new(false));
+    let list = match cfg.ai_provider.as_str() {
+        "claude" => {
+            // The greeting of the protocol the programs around Claude Code use.
+            let hello = r#"{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}"#;
+            let mut cmd = agent("claude");
+            cmd.current_dir(&dir.0).args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+            cmd.args(["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]);
+            let (out, result) = output(cmd, &format!("{hello}\n"), LIST_TIME, &cancel);
+            let answer = out.lines().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v["type"] == "control_response"));
+            if answer.is_none() {
+                explain(result, &out)?;
+            }
+            claude_models(&answer.unwrap_or_default())
+        }
+        "codex" => {
+            let mut cmd = agent("codex");
+            cmd.current_dir(&dir.0).args(["debug", "models"]);
+            let (out, result) = output(cmd, "", LIST_TIME, &cancel);
+            explain(result, &out)?;
+            let json = out.find('{').zip(out.rfind('}')).and_then(|(from, to)| out.get(from..=to)).unwrap_or_default();
+            codex_models(&serde_json::from_str(json).unwrap_or_default())
+        }
+        "anthropic" => {
+            let url = format!("{}/v1/models?limit=1000", base(cfg, "https://api.anthropic.com"));
+            let answer = request(Command::new("curl"), &url, &anthropic_headers(cfg)?, LIST_TIME, &cancel)?;
+            let default = Model { id: String::new(), about: ANTHROPIC_MODEL.into() };
+            [vec![default], api_models(&answer)].concat()
+        }
+        _ => {
+            let url = format!("{}/models", base(cfg, "https://api.openai.com/v1"));
+            api_models(&request(Command::new("curl"), &url, &openai_headers(cfg), LIST_TIME, &cancel)?)
+        }
+    };
+    // The names become an argument and are shown in a terminal.
+    let usable = |id: &str| !id.starts_with('-') && id.chars().all(|c| c.is_ascii_graphic());
+    let mut list: Vec<_> = list.into_iter().filter(|m| usable(&m.id)).collect();
+    list.iter_mut().for_each(|m| m.about.retain(|c| !c.is_control()));
+    ensure!(list.iter().any(|m| !m.id.is_empty()), "the provider named no models");
+    Ok(list)
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().into()
+}
+
+fn claude_models(answer: &Value) -> Vec<Model> {
+    let models = answer["response"]["response"]["models"].as_array().into_iter().flatten();
+    let model = |m: &Value| match m["value"].as_str() {
+        Some("default") => Model { id: String::new(), about: text(&m["description"]) },
+        _ => Model { id: text(&m["value"]), about: format!("{}, {}", text(&m["displayName"]), text(&m["description"])) },
+    };
+    models.filter(|m| m["value"].is_string()).map(model).collect()
+}
+
+fn codex_models(answer: &Value) -> Vec<Model> {
+    let models = answer["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] == "list" && m["slug"].is_string());
+    let default = Model { id: String::new(), about: "Codex chooses".into() };
+    [default].into_iter().chain(models.map(|m| Model { id: text(&m["slug"]), about: text(&m["description"]) })).collect()
+}
+
+/// Anthropic and OpenAI answer alike. The newest come first, as far as the server tells the time.
+fn api_models(answer: &Value) -> Vec<Model> {
+    let mut models: Vec<_> = answer["data"].as_array().into_iter().flatten().filter(|m| m["id"].is_string()).collect();
+    models.sort_by_key(|m| std::cmp::Reverse(m["created"].as_i64()));
+    models.iter().map(|m| Model { id: text(&m["id"]), about: text(&m["display_name"]) }).collect()
 }
 
 /// The key goes into the configuration of curl, so nothing that could end the line there.
@@ -279,6 +377,26 @@ mod tests {
         let answer = |reason| json!({"stop_reason": reason, "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "{}"}]});
         assert_eq!(anthropic_text(&answer("end_turn")).unwrap(), "{}");
         assert!(anthropic_text(&answer("refusal")).is_err() && anthropic_text(&answer("max_tokens")).is_err());
+    }
+
+    #[test]
+    fn models_are_read_from_every_provider() {
+        let lines = |models: Vec<Model>| models.iter().map(Model::line).collect::<Vec<_>>();
+        let claude = json!({"response": {"response": {"models": [
+            {"value": "default", "displayName": "Default", "description": "Opus, best for most"},
+            {"value": "haiku", "displayName": "Haiku 5.5", "description": "Fastest"},
+        ]}}});
+        assert_eq!(lines(claude_models(&claude)), ["default: Opus, best for most", "haiku: Haiku 5.5, Fastest"]);
+        let codex = json!({"models": [
+            {"slug": "gpt-a", "description": "Efficient", "visibility": "list"},
+            {"slug": "review", "description": "Internal", "visibility": "hide"},
+        ]});
+        assert_eq!(lines(codex_models(&codex)), ["default: Codex chooses", "gpt-a: Efficient"]);
+        let openai = json!({"data": [{"id": "old", "created": 1}, {"id": "new", "created": 2}, {"id": "unknown"}]});
+        assert_eq!(lines(api_models(&openai)), ["new", "old", "unknown"]);
+        let anthropic = json!({"data": [{"id": "claude-b", "display_name": "B"}, {"id": "claude-a", "display_name": "A"}]});
+        assert_eq!(lines(api_models(&anthropic)), ["claude-b: B", "claude-a: A"]);
+        assert!(claude_models(&Value::Null).is_empty() && api_models(&Value::Null).is_empty());
     }
 
     #[test]

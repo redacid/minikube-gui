@@ -1,5 +1,5 @@
 //! State shared by the TUI and the GUI: one background action, its log, and periodic status.
-use crate::ai;
+use crate::ai::{self, Model};
 use crate::assistant::{self, Assistant, Call};
 use crate::config::Config;
 use crate::images::{self, Images};
@@ -26,11 +26,15 @@ enum Event {
     Images(Result<Images, String>),
     Tools(Result<Vec<ToolInfo>, String>),
     Offers(Offers),
+    Models(Source, Result<Vec<Model>, String>),
     /// Whether the user asked for it, and the newer version if there is one.
     Update(bool, Result<Option<Release>, String>),
     /// With the number of the request, as a later one makes it useless.
     Facts(usize, Result<Facts, String>),
 }
+
+/// Provider of the assistant, address and key: what decides which models there are.
+type Source = [String; 3];
 
 pub struct Session {
     config_path: Option<PathBuf>,
@@ -46,6 +50,9 @@ pub struct Session {
     /// `None` until read, see `load_offers`.
     pub offers: Option<Offers>,
     offers_loading: bool,
+    /// Models of the assistant, and with what they were read.
+    models: Option<(Source, Result<Vec<Model>, String>)>,
+    models_loading: Option<Source>,
     /// Result of the last check for a new version of mkctl, `None` before the first one.
     pub update: Option<Result<Option<Release>, String>>,
     pub update_checking: bool,
@@ -63,11 +70,15 @@ pub struct Session {
     rx: Receiver<Event>,
 }
 
+fn form_source(form: &Form) -> Source {
+    ["ai_provider", "ai_url", "ai_key"].map(|key| form.values[key].clone())
+}
+
 impl Session {
     pub fn new(config_path: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
         let assistant = Assistant::new(config_path.clone(), "pkexec");
-        Self { assistant, settings_changed: false, config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
+        Self { assistant, settings_changed: false, config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, models: None, models_loading: None, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
     }
 
     /// Read again for every use, so edits apply without a restart.
@@ -140,6 +151,46 @@ impl Session {
         std::thread::spawn(move || {
             let _ = tx.send(Event::Offers(Offers::read()));
         });
+    }
+
+    /// The models for the provider in the form, `None` until they are read.
+    pub fn models(&self, form: &Form) -> Option<&Result<Vec<Model>, String>> {
+        self.models.as_ref().filter(|(source, _)| *source == form_source(form)).map(|(_, models)| models)
+    }
+
+    #[cfg(test)]
+    pub fn set_models(&mut self, form: &Form, models: Result<Vec<Model>, String>) {
+        self.models = Some((form_source(form), models));
+    }
+
+    pub fn models_loading(&self, form: &Form) -> bool {
+        self.models_loading.as_ref() == Some(&form_source(form))
+    }
+
+    /// Reads the models for what is in the form, saved or not. It sends the key to the address there.
+    pub fn load_models(&mut self, form: &Form) {
+        if self.models_loading(form) {
+            return;
+        }
+        let source = form_source(form);
+        let cfg = form.to_config().map_err(|e| format!("{e:#}"));
+        self.models = None;
+        self.models_loading = Some(source.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let models = cfg.and_then(|cfg| ai::models(&cfg).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(Event::Models(source, models));
+        });
+    }
+
+    /// Reads the models without being asked, unless that could send the key to an address that is only half typed or
+    /// belongs to another provider.
+    pub fn offer_models(&mut self, form: &Form) {
+        let local = ["claude", "codex"].contains(&form.values["ai_provider"].as_str());
+        let saved = !["ai_provider", "ai_url", "ai_key"].iter().any(|key| form.is_changed(key));
+        if (local || saved) && self.models(form).is_none() {
+            self.load_models(form);
+        }
     }
 
     /// Asks again what GitHub may have refused before.
@@ -314,6 +365,13 @@ impl Session {
                 Event::Offers(offers) => {
                     self.offers = Some(offers);
                     self.offers_loading = false;
+                }
+                Event::Models(source, models) => {
+                    // An answer for a provider that is not in the form any more.
+                    if self.models_loading.as_ref() == Some(&source) {
+                        self.models = Some((source, models));
+                        self.models_loading = None;
+                    }
                 }
                 Event::Tools(tools) => {
                     self.tools = Some(tools);

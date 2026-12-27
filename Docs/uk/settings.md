@@ -232,7 +232,7 @@ provisioner = "k8s.io/minikube-hostpath"
 | Поле | У файлі | Типово | Що означає |
 |---|---|---|---|
 | Who answers: Claude Code, Codex, or an API | `ai_provider` | `claude` | `claude`, `codex`, `anthropic` або `openai`. Останнє — будь-який API, сумісний з OpenAI |
-| Model | `ai_model` | | Порожньо: модель обирає постачальник. Для `openai` назва обов'язкова |
+| Model | `ai_model` | | Порожньо: модель обирає постачальник. Для `openai` назва обов'язкова. [Виберіть зі списку](assistant.md#вибір-моделі) або введіть |
 | Address of the API | `ai_url` | | Порожньо: офіційна адреса. Для власного сервера, наприклад `http://localhost:11434/v1` |
 | Key of the API | `ai_key` | | Лише для `anthropic` і `openai`. Зберігається у файлі налаштувань, який можете читати лише ви; `mkctl config` його не показує |
 

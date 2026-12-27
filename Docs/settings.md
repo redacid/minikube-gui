@@ -216,7 +216,7 @@ Which model answers in the [assistant](assistant.md).
 | Setting | In the file | Default | Meaning |
 |---|---|---|---|
 | Who answers: Claude Code, Codex, or an API | `ai_provider` | `claude` | `claude`, `codex`, `anthropic` or `openai`. The last one is any API compatible with OpenAI |
-| Model | `ai_model` | | Empty: the one the provider chooses. `openai` needs a name |
+| Model | `ai_model` | | Empty: the one the provider chooses. `openai` needs a name. [Choose it from a list](assistant.md#choose-a-model) or type it |
 | Address of the API | `ai_url` | | Empty: the official one. For a server of your own such as `http://localhost:11434/v1` |
 | Key of the API | `ai_key` | | Only for `anthropic` and `openai`. Kept in the settings file, which only you can read; `mkctl config` does not print it |
 

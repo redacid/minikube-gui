@@ -57,7 +57,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
 | `src/assistant.rs` | The AI assistant: the conversation, which commands run at once, wait for the user or never run, the instructions for the model |
-| `src/ai.rs` | Models behind the assistant: Claude Code, Codex, the APIs of Anthropic and OpenAI |
+| `src/ai.rs` | Models behind the assistant: Claude Code, Codex, the APIs of Anthropic and OpenAI; the lists of models they have |
 | `src/github.rs` | Requests to the API of GitHub: the token from the settings, the limit and what to say about it |
 | `src/offers.rs` | What a new cluster can be made of: published Kubernetes versions, and the VM image behind each choice |
 | `src/ingress_dns.rs` | The DNS server in the cluster: manifest of the patched one, switching to the addon and back |
