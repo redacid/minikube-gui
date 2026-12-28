@@ -81,6 +81,9 @@ enum Cmd {
         /// List the models of the chosen provider, for ai_model in the settings
         #[arg(long, conflicts_with = "text")]
         models: bool,
+        /// Go on with the conversation of the window and the text interface
+        #[arg(long = "continue", conflicts_with = "models")]
+        go_on: bool,
     },
     /// Show cluster state and differences from the config
     Status,
@@ -258,7 +261,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Ask { text, .. } => return ask(cli.config, &text.join(" "), runner.elevate),
+        Cmd::Ask { text, go_on, .. } => return ask(cli.config, &text.join(" "), go_on, runner.elevate),
         Cmd::Status => return print_status(&Config::load(cli.config.as_deref())?),
         Cmd::Config => {
             let mut cfg = Config::load(cli.config.as_deref())?;
@@ -403,11 +406,21 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// A conversation in the terminal. `--yes` does not count here: nobody has seen yet what would be agreed to.
-fn ask(config: Option<PathBuf>, text: &str, elevate: &'static str) -> Result<()> {
+fn ask(config: Option<PathBuf>, text: &str, go_on: bool, elevate: &'static str) -> Result<()> {
     let cfg = Config::load(config.as_deref())?;
     let terminal = std::io::stdin().is_terminal();
     println!("{} gets what you write and what the commands print.", ai::name(&cfg));
     let mut assistant = Assistant::new(config, elevate);
+    if go_on {
+        assistant.restore();
+        for item in &assistant.items {
+            match item {
+                Item::User(text) => println!("\n> {text}"),
+                Item::Model(text) | Item::Error(text) => println!("\n{text}"),
+                Item::Command { call, state, .. } => println!("\n$ {}\n  {}", call.line(), if *state == State::Done { "done" } else { "not done" }),
+            }
+        }
+    }
     let mut text = text.to_string();
     let once = !text.is_empty();
     loop {
@@ -427,18 +440,44 @@ fn ask(config: Option<PathBuf>, text: &str, elevate: &'static str) -> Result<()>
     }
 }
 
+/// Prints what is new, or all of it if the model began again.
+fn print_rest(shown: &mut String, text: &str) -> Result<()> {
+    match text.strip_prefix(shown.as_str()).filter(|_| !shown.is_empty()) {
+        Some(rest) => print!("{rest}"),
+        None => print!("\n{text}"),
+    }
+    std::io::stdout().flush()?;
+    *shown = text.into();
+    Ok(())
+}
+
 /// Prints what happens until the answer is complete. Returns whether it ended with an error.
 fn follow(assistant: &mut Assistant, terminal: bool) -> Result<bool> {
     // The first item is the request, which is on the screen already.
     let mut next = assistant.items.len();
     let mut announced = false;
+    // What is on the screen of the message that is being written.
+    let mut shown = String::new();
     loop {
         assistant.poll();
+        let draft = assistant.draft.trim();
+        if terminal && !draft.is_empty() {
+            print_rest(&mut shown, draft)?;
+        }
         while let Some(item) = assistant.items.get(next) {
             match item {
                 Item::User(_) => {}
-                Item::Model(text) => println!("\n{text}"),
-                Item::Error(text) => eprintln!("ERROR: {text}"),
+                Item::Model(text) => {
+                    print_rest(&mut shown, text)?;
+                    println!();
+                    shown.clear();
+                }
+                Item::Error(text) => {
+                    if !std::mem::take(&mut shown).is_empty() {
+                        println!();
+                    }
+                    eprintln!("ERROR: {text}");
+                }
                 Item::Command { call, state, output } => {
                     if !announced {
                         println!("\n$ {}\n  {}", call.line(), call.why);

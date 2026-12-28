@@ -53,14 +53,17 @@ fn schema() -> Value {
     })
 }
 
+/// Gets the message of the answer as far as it is written.
+pub type Say<'a> = &'a (dyn Fn(String) + Sync);
+
 /// Asks for the next step. `history` is by turns the user and the model, the user first and last.
-pub fn ask(cfg: &Config, system: &str, history: &[String], cancel: &AtomicBool) -> Result<Step> {
+pub fn ask(cfg: &Config, system: &str, history: &[String], cancel: &AtomicBool, say: Say) -> Result<Step> {
     let dir = TempDir::new()?;
     let text = match cfg.ai_provider.as_str() {
-        "claude" => claude(cfg, system, history, &dir.0, cancel)?,
+        "claude" => claude(cfg, system, history, &dir.0, cancel, say)?,
         "codex" => codex(cfg, system, history, &dir.0, cancel)?,
-        "anthropic" => anthropic(cfg, system, history, &dir.0, cancel)?,
-        _ => openai(cfg, system, history, &dir.0, cancel)?,
+        "anthropic" => anthropic(cfg, system, history, &dir.0, cancel, say)?,
+        _ => openai(cfg, system, history, &dir.0, cancel, say)?,
     };
     parse(&text)
 }
@@ -72,6 +75,52 @@ pub fn parse(text: &str) -> Result<Step> {
         bail!("the model did not answer in the agreed form: {}", text.trim().chars().take(300).collect::<String>());
     };
     serde_json::from_str(text.get(from..=to).unwrap_or_default()).context("the model did not answer in the agreed form, try again")
+}
+
+/// The message in an answer that is not complete yet.
+fn written(text: &str) -> Option<String> {
+    const KEY: &str = "\"message\"";
+    let rest = &text[text.find(KEY)? + KEY.len()..];
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let mut escaped = false;
+    let end = rest.find(|c| {
+        let end = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        end
+    });
+    let mut part = &rest[..end.unwrap_or(rest.len())];
+    // An escape can be cut in the middle, at most a pair of `\uXXXX`.
+    for _ in 0..12 {
+        if let Ok(message) = serde_json::from_str::<String>(&format!("\"{part}\"")) {
+            return Some(message);
+        }
+        part = &part[..part.char_indices().next_back()?.0];
+    }
+    None
+}
+
+/// Puts the pieces of an answer together while they arrive.
+struct Pieces<'a> {
+    text: Mutex<String>,
+    say: Say<'a>,
+}
+
+impl<'a> Pieces<'a> {
+    fn new(say: Say<'a>) -> Self {
+        Self { text: Mutex::default(), say }
+    }
+
+    fn add(&self, piece: &str) {
+        let mut text = self.text.lock().unwrap_or_else(|e| e.into_inner());
+        text.push_str(piece);
+        if let Some(message) = written(&text) {
+            (self.say)(message);
+        }
+    }
+
+    fn restart(&self) {
+        self.text.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 /// A private folder for what must not be in the arguments of a program, where every user could see it.
@@ -109,9 +158,10 @@ fn agent(program: &str) -> Command {
 }
 
 /// Output of the program, also when it fails: then it says why.
-fn output(cmd: Command, input: &str, time: Duration, cancel: &AtomicBool) -> (String, Result<()>) {
+fn output(cmd: Command, input: &str, time: Duration, cancel: &AtomicBool, seen: &(dyn Fn(&str) + Sync)) -> (String, Result<()>) {
     let lines = Mutex::new(String::new());
     let result = run(cmd, Some(input), true, time, cancel, &|line| {
+        seen(&line);
         let mut all = lines.lock().unwrap_or_else(|e| e.into_inner());
         all.push_str(&line);
         all.push('\n');
@@ -131,16 +181,26 @@ fn last_lines(text: &str) -> String {
 }
 
 /// Without tools, settings and MCP servers of the user: the only way to act is the answer.
-fn claude(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool) -> Result<String> {
+fn claude(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
     let mut cmd = agent("claude");
-    cmd.current_dir(dir).args(["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", ""]);
+    cmd.current_dir(dir).args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--setting-sources", ""]);
     cmd.args(["--no-session-persistence", "--system-prompt", system, "--json-schema", &schema().to_string()]);
     if !cfg.ai_model.is_empty() {
         cmd.args(["--model", &cfg.ai_model]);
     }
-    let (out, result) = output(cmd, &transcript(history), TIME, cancel);
+    let pieces = Pieces::new(say);
+    let (out, result) = output(cmd, &transcript(history), TIME, cancel, &|line| {
+        let event = &serde_json::from_str::<Value>(line).unwrap_or_default()["event"];
+        match event["type"].as_str() {
+            // The answer is the input of a tool. It comes again if it did not have the agreed form.
+            Some("content_block_start") => pieces.restart(),
+            Some("content_block_delta") => pieces.add(event["delta"]["partial_json"].as_str().or(event["delta"]["text"].as_str()).unwrap_or_default()),
+            _ => {}
+        }
+    });
     let answer = out.lines().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v["type"] == "result"));
     let Some(answer) = answer else {
+        let out: String = out.lines().filter(|l| !l.starts_with('{')).map(|l| format!("{l}\n")).collect();
         explain(result, &out)?;
         bail!("Claude Code gave no answer: {}", last_lines(&out));
     };
@@ -165,35 +225,64 @@ fn codex(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &At
         cmd.args(["--model", &cfg.ai_model]);
     }
     cmd.arg("-");
-    let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), TIME, cancel);
+    let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), TIME, cancel, &|_| ());
     explain(result, &out)?;
     std::fs::read_to_string(answer).context("Codex gave no answer")
 }
 
-/// Sends JSON with curl. The body goes through a private file.
-fn post(url: &str, headers: &[String], body: &Value, dir: &Path, cancel: &AtomicBool) -> Result<Value> {
+/// Sends JSON with curl and gives the events of the answer. `piece` finds the new text in one.
+/// The body goes through a private file.
+fn post(url: &str, headers: &[String], body: &Value, dir: &Path, cancel: &AtomicBool, piece: fn(&Value) -> &str, say: Say) -> Result<Vec<Value>> {
     let file = dir.join("body.json");
     std::fs::write(&file, body.to_string())?;
     let mut cmd = Command::new("curl");
-    cmd.args(["-H", "content-type: application/json", "--data-binary"]).arg(format!("@{}", file.display()));
-    request(cmd, url, headers, TIME, cancel)
+    cmd.args(["-N", "-H", "content-type: application/json", "--data-binary"]).arg(format!("@{}", file.display()));
+    let pieces = Pieces::new(say);
+    let text = fetch(cmd, url, headers, TIME, cancel, &|line| {
+        if let Some(event) = event(line) {
+            pieces.add(piece(&event));
+        }
+    })?;
+    events(&text)
+}
+
+fn event(line: &str) -> Option<Value> {
+    serde_json::from_str(line.strip_prefix("data:")?).ok()
+}
+
+/// A server that cannot stream sends the whole answer, which counts as one event.
+fn events(text: &str) -> Result<Vec<Value>> {
+    let events: Vec<_> = text.lines().filter_map(event).collect();
+    if let Some(error) = events.iter().map(|e| &e["error"]).find(|e| !e.is_null()) {
+        bail!("the API broke off the answer: {}", error["message"].as_str().map_or_else(|| error.to_string(), String::from));
+    }
+    if events.is_empty() { Ok(vec![whole(text)?]) } else { Ok(events) }
+}
+
+fn whole(text: &str) -> Result<Value> {
+    let answer: Value = serde_json::from_str(text).unwrap_or_default();
+    ensure!(answer.is_object(), "the API did not answer with JSON: {}", last_lines(text));
+    Ok(answer)
+}
+
+fn request(cmd: Command, url: &str, headers: &[String], time: Duration, cancel: &AtomicBool) -> Result<Value> {
+    whole(&fetch(cmd, url, headers, time, cancel, &|_| ())?)
 }
 
 /// Runs a prepared curl. The key goes through stdin.
-fn request(mut cmd: Command, url: &str, headers: &[String], time: Duration, cancel: &AtomicBool) -> Result<Value> {
+fn fetch(mut cmd: Command, url: &str, headers: &[String], time: Duration, cancel: &AtomicBool, seen: &(dyn Fn(&str) + Sync)) -> Result<String> {
     cmd.args(["-sS", "--max-time", &time.as_secs().to_string(), "-K", "-", "-w", "\n%{http_code}", url]);
     let headers: String = headers.iter().map(|h| format!("header = \"{h}\"\n")).collect();
-    let (out, result) = output(cmd, &headers, time, cancel);
+    let (out, result) = output(cmd, &headers, time, cancel, seen);
     explain(result, &out)?;
     let (text, status) = out.trim_end().rsplit_once('\n').context("the API gave no answer")?;
-    let answer: Value = serde_json::from_str(text).unwrap_or_default();
     if status != "200" {
+        let answer: Value = serde_json::from_str(text).unwrap_or_default();
         let why = answer["error"]["message"].as_str().or(answer["error"].as_str()).map_or_else(|| last_lines(text), String::from);
         let advice = if status == "401" { ". Check the key in the settings, on the Assistant tab" } else { "" };
         bail!("the API answered with the error {status}: {why}{advice}");
     }
-    ensure!(answer.is_object(), "the API did not answer with JSON: {}", last_lines(text));
-    Ok(answer)
+    Ok(text.into())
 }
 
 fn base<'a>(cfg: &'a Config, default: &'a str) -> &'a str {
@@ -215,12 +304,13 @@ fn turns(history: &[String]) -> Vec<Value> {
     history.iter().enumerate().map(|(i, text)| json!({"role": role(i), "content": text})).collect()
 }
 
-fn anthropic(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool) -> Result<String> {
+fn anthropic(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
     let mut headers = anthropic_headers(cfg)?;
     let model = if cfg.ai_model.is_empty() { ANTHROPIC_MODEL } else { &cfg.ai_model };
     let mut body = json!({
         "model": model,
         "max_tokens": 16000,
+        "stream": true,
         "system": system,
         "messages": turns(history),
         "cache_control": {"type": "ephemeral"},
@@ -231,32 +321,46 @@ fn anthropic(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel:
         headers.push("anthropic-beta: server-side-fallback-2026-07-01".into());
         body["fallbacks"] = "default".into();
     }
-    let answer = post(&format!("{}/v1/messages", base(cfg, "https://api.anthropic.com")), &headers, &body, dir, cancel)?;
-    anthropic_text(&answer)
+    let url = format!("{}/v1/messages", base(cfg, "https://api.anthropic.com"));
+    anthropic_text(&post(&url, &headers, &body, dir, cancel, anthropic_piece, say)?)
 }
 
-fn anthropic_text(answer: &Value) -> Result<String> {
-    match answer["stop_reason"].as_str() {
+fn anthropic_piece(event: &Value) -> &str {
+    event["delta"]["text"].as_str().unwrap_or_default()
+}
+
+fn anthropic_text(events: &[Value]) -> Result<String> {
+    match events.iter().find_map(|e| e["delta"]["stop_reason"].as_str().or(e["stop_reason"].as_str())) {
         Some("refusal") => bail!("the model refused to answer this"),
         Some("max_tokens") => bail!("the answer was too long, ask for a smaller step"),
         Some("model_context_window_exceeded") => bail!("the conversation is too long, start a new one"),
         Some("schema_enforcement_failed") => bail!("the model did not answer in the agreed form, try again"),
         _ => {}
     }
-    let blocks = answer["content"].as_array().context("the API gave no answer")?;
+    let Some(blocks) = events.iter().find_map(|e| e["content"].as_array()) else {
+        return Ok(events.iter().map(anthropic_piece).collect());
+    };
     Ok(blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect())
 }
 
 /// Only what every compatible server knows; the form of the answer is in the instructions.
-fn openai(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool) -> Result<String> {
+fn openai(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
     ensure!(!cfg.ai_model.is_empty(), "choose the model in the settings, on the Assistant tab");
     let mut messages = vec![json!({"role": "system", "content": system})];
     messages.extend(turns(history));
-    let body = json!({"model": cfg.ai_model, "messages": messages});
-    let answer = post(&format!("{}/chat/completions", base(cfg, "https://api.openai.com/v1")), &openai_headers(cfg), &body, dir, cancel)?;
-    let choice = &answer["choices"][0];
-    ensure!(choice["finish_reason"] != "length", "the answer was too long, ask for a smaller step");
-    choice["message"]["content"].as_str().map(String::from).context("the API gave no answer")
+    let body = json!({"model": cfg.ai_model, "messages": messages, "stream": true});
+    let url = format!("{}/chat/completions", base(cfg, "https://api.openai.com/v1"));
+    openai_text(&post(&url, &openai_headers(cfg), &body, dir, cancel, openai_piece, say)?)
+}
+
+fn openai_piece(event: &Value) -> &str {
+    let choice = &event["choices"][0];
+    choice["delta"]["content"].as_str().or(choice["message"]["content"].as_str()).unwrap_or_default()
+}
+
+fn openai_text(events: &[Value]) -> Result<String> {
+    ensure!(events.iter().all(|e| e["choices"][0]["finish_reason"] != "length"), "the answer was too long, ask for a smaller step");
+    Ok(events.iter().map(openai_piece).collect())
 }
 
 /// A model to choose. The empty name stands for the default of the provider.
@@ -283,7 +387,7 @@ pub fn models(cfg: &Config) -> Result<Vec<Model>> {
             let mut cmd = agent("claude");
             cmd.current_dir(&dir.0).args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
             cmd.args(["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]);
-            let (out, result) = output(cmd, &format!("{hello}\n"), LIST_TIME, &cancel);
+            let (out, result) = output(cmd, &format!("{hello}\n"), LIST_TIME, &cancel, &|_| ());
             let answer = out.lines().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v["type"] == "control_response"));
             if answer.is_none() {
                 explain(result, &out)?;
@@ -293,7 +397,7 @@ pub fn models(cfg: &Config) -> Result<Vec<Model>> {
         "codex" => {
             let mut cmd = agent("codex");
             cmd.current_dir(&dir.0).args(["debug", "models"]);
-            let (out, result) = output(cmd, "", LIST_TIME, &cancel);
+            let (out, result) = output(cmd, "", LIST_TIME, &cancel, &|_| ());
             explain(result, &out)?;
             let json = out.find('{').zip(out.rfind('}')).and_then(|(from, to)| out.get(from..=to)).unwrap_or_default();
             codex_models(&serde_json::from_str(json).unwrap_or_default())
@@ -374,9 +478,42 @@ mod tests {
 
     #[test]
     fn reasons_to_stop_are_explained() {
-        let answer = |reason| json!({"stop_reason": reason, "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "{}"}]});
+        let answer = |reason| [json!({"stop_reason": reason, "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "{}"}]})];
         assert_eq!(anthropic_text(&answer("end_turn")).unwrap(), "{}");
         assert!(anthropic_text(&answer("refusal")).is_err() && anthropic_text(&answer("max_tokens")).is_err());
+    }
+
+    #[test]
+    fn a_message_is_read_while_it_is_written() {
+        let full = r#"{"message": "a \"b\"\n\ud83d\ude00 c\\", "commands": []}"#;
+        assert_eq!(written(full).unwrap(), "a \"b\"\n😀 c\\");
+        let mut last = String::new();
+        for end in 13..full.len() {
+            let now = written(&full[..end]).unwrap();
+            assert!(now.starts_with(&last), "{now:?} after {last:?}");
+            last = now;
+        }
+        assert!(written(r#"{"mess"#).is_none() && written(r#"{"commands": [{"args": ["message", "x"]}]"#).is_none());
+    }
+
+    #[test]
+    fn a_stream_is_put_together() {
+        let text = |events: &str, read: fn(&[Value]) -> Result<String>| super::events(events).and_then(|e| read(&e));
+        let anthropic = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"stop_reason\":null,\"content\":[]}}\n\n\
+data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}\n\
+data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"{\"}}\n\
+data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"}\"}}\n";
+        assert_eq!(text(anthropic, anthropic_text).unwrap(), "{}");
+        let refused = format!("{anthropic}data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"refusal\"}}}}\n");
+        assert!(text(&refused, anthropic_text).unwrap_err().to_string().contains("refused"));
+        let broken = format!("{anthropic}data: {{\"type\":\"error\",\"error\":{{\"message\":\"Overloaded\"}}}}\n");
+        assert!(text(&broken, anthropic_text).unwrap_err().to_string().contains("Overloaded"));
+        let openai = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"{\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"}\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n";
+        assert_eq!(text(openai, openai_text).unwrap(), "{}");
+        assert_eq!(text(r#"{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}"#, openai_text).unwrap(), "{}");
+        assert!(text(r#"{"choices":[{"message":{"content":"{"},"finish_reason":"length"}]}"#, openai_text).is_err());
+        assert!(super::events("<html>").is_err());
     }
 
     #[test]

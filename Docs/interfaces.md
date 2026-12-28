@@ -113,7 +113,8 @@ Type the beginning of a version to filter the list, `Enter` installs the chosen 
 
 ### Assistant
 
-Type a request, `Enter` sends it. `y` runs the command it shows, `n` does not. `s` stops the work, `F2` starts a new
+Type a request, `Enter` sends it. `Alt+Enter` or `Ctrl+J` starts a new line, arrows, `Home` and `End` move the cursor, and a
+pasted text keeps its lines. `y` runs the command it shows, `n` does not. `s` stops the work, `F2` starts a new
 conversation, `Esc` goes back while the work goes on.
 
 ## Command line

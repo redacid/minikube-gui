@@ -131,6 +131,10 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - `minikube start` with other settings changes an existing cluster in place, so `deploy` refuses an existing profile.
 - The number in the name of the standard VM image can differ from the version of minikube, so `offers.rs` reads it from `minikube start --help`.
 - Files of a release are found by the ends of their names in `update.rs`. Installed copies cannot be changed: keep the names.
+- The conversation of the assistant is kept in `~/.local/state/mkctl`, but only after `Assistant::restore`, which the window, the text
+  interface and `ask --continue` call. `Session::new` does not, so that tests never touch the conversation of the user.
+- An answer of a model arrives in pieces of JSON. `ai::written` reads the message out of the unfinished text only to show it; commands
+  are taken from the complete answer alone.
 - After an update the running program is still the old one, and its own path ends in ` (deleted)`. Use `update::exe`.
 - Ask `api.github.com` only through `github::get`: it adds the token and explains a used up limit. Never print the token.
 - `PATH` of a program started from a menu can differ from the one in a terminal.

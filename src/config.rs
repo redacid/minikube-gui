@@ -141,19 +141,8 @@ impl Config {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
-        let write = || -> Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            // Written aside and renamed, so a failure cannot leave half a file. Private, because
-            // docker-env may hold proxy credentials, and there may be a token.
-            let tmp = path.with_extension("toml.tmp");
-            let _ = std::fs::remove_file(&tmp);
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-            file.write_all(toml::to_string(self)?.as_bytes())?;
-            file.sync_all()?;
-            Ok(std::fs::rename(&tmp, path)?)
-        };
+        // Private, because docker-env may hold proxy credentials, and there may be a token.
+        let write = || write_private(path, &toml::to_string(self)?);
         write().with_context(|| format!("saving {}", crate::tools::short(path)))
     }
 
@@ -247,6 +236,20 @@ impl Config {
 }
 
 /// `$XDG_CONFIG_HOME/mkctl/config.toml`, normally under `~/.config`.
+/// Written aside and renamed, so a failure cannot leave half a file.
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(std::fs::rename(&tmp, path)?)
+}
+
 fn user_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     Some(base.or_else(|| Some(std::env::home_dir()?.join(".config")))?.join("mkctl/config.toml"))

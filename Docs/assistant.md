@@ -10,9 +10,13 @@ It is on the page **Assistant** of the window, under the key `a` in the text int
 ```sh
 mkctl ask                                             # a conversation
 mkctl ask "Why does the pod web not start?"           # one request
+mkctl ask --continue                                  # go on with the conversation of the window
 ```
 
 In the window, `Enter` sends the request and `Shift+Enter` starts a new line. Drag the line above the field to make it taller.
+In the text interface a new line is `Alt+Enter` or `Ctrl+J`, and the field grows with the text.
+
+The answer appears while the model writes it. Codex gives it only when it is complete.
 
 More examples:
 
@@ -64,4 +68,13 @@ The provider you chose gets what you write, the names of the settings and what t
 each. That can be logs, environment variables of pods and `mkctl config`. The GitHub token and the key of the API are never in it.
 If nothing may leave your computer, use `openai` with a local server.
 
-The conversation is kept only until you close `mkctl`.
+## The conversation is kept
+
+You can close `mkctl` and go on later: the window and the text interface open with the last conversation, every settings file with
+its own. A command that waited for your answer is not run. `mkctl ask` keeps nothing, unless you add `--continue`.
+
+It is in `~/.local/state/mkctl`, in a file only you can read, with what the commands printed. Passwords
+that `mkctl` recognizes are left out: Secrets, values of helm, settings named like a password. What you typed yourself or what
+stands in a log is kept. **New conversation** (`F2` in the
+text interface) deletes it. After you choose another provider, that one gets the whole conversation with your next request, so start
+a new one if it should not.

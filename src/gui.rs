@@ -92,6 +92,7 @@ pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
         ..Default::default()
     };
     let mut session = Session::new(config);
+    session.assistant.restore();
     if page == Page::Images {
         session.load_images();
     }
@@ -902,6 +903,9 @@ impl Gui {
                             ui.push_id(i, |ui| decision = decision.or(command_card(ui, call, *state, output, &changes, self.session.running.is_none(), page_height)));
                         }
                     }
+                }
+                if !assistant.draft.trim().is_empty() {
+                    card(ui, pink, |ui| _ = ui.label(assistant.draft.trim()));
                 }
                 if assistant.thinking() {
                     ui.horizontal(|ui| {

@@ -14,7 +14,8 @@ use crate::update;
 use std::collections::HashSet;
 use anyhow::Result;
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, KeyCode};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyModifiers};
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -57,9 +58,97 @@ struct Review {
 
 #[derive(Default)]
 struct AssistantPage {
-    typed: String,
+    typed: Editor,
     /// Lines scrolled up from the end.
     scroll: usize,
+}
+
+/// A text of several lines with a cursor.
+#[derive(Default)]
+struct Editor {
+    text: Vec<char>,
+    /// Index into `text`, or its length.
+    at: usize,
+    /// Of the field, when it was drawn last. Up and down go by the rows on the screen.
+    width: usize,
+}
+
+impl Editor {
+    fn insert(&mut self, text: &str) {
+        let new: Vec<char> = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "  ").chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+        let count = new.len();
+        self.text.splice(self.at..self.at, new);
+        self.at += count;
+    }
+
+    fn take(&mut self) -> String {
+        self.at = 0;
+        std::mem::take(&mut self.text).into_iter().collect()
+    }
+
+    /// Start and end of every row on the screen. Together they cover the whole text except the line breaks.
+    fn rows(&self) -> Vec<(usize, usize)> {
+        let width = self.width.max(1);
+        let mut rows = vec![];
+        let mut start = 0;
+        for line in self.text.split(|c| *c == '\n') {
+            let end = start + line.len();
+            while end - start > width {
+                let row = &self.text[start..start + width];
+                let cut = row.iter().rposition(|c| *c == ' ').filter(|i| *i > width / 2).map_or(width, |i| i + 1);
+                rows.push((start, start + cut));
+                start += cut;
+            }
+            rows.push((start, end));
+            start = end + 1;
+        }
+        rows
+    }
+
+    /// The row with the cursor.
+    fn row(&self, rows: &[(usize, usize)]) -> usize {
+        rows.iter().rposition(|(start, _)| *start <= self.at).unwrap_or(0)
+    }
+
+    fn on_key(&mut self, key: KeyCode) {
+        let rows = self.rows();
+        let row = self.row(&rows);
+        let start = rows[row].0;
+        // The end of a broken row is the start of the next one.
+        let last = |row: usize| if rows.get(row + 1).is_some_and(|next| next.0 == rows[row].1) { rows[row].1 - 1 } else { rows[row].1 };
+        let same_column = |row: usize| (rows[row].0 + self.at - start).min(last(row));
+        match key {
+            KeyCode::Left => self.at = self.at.saturating_sub(1),
+            KeyCode::Right => self.at = (self.at + 1).min(self.text.len()),
+            KeyCode::Up if row > 0 => self.at = same_column(row - 1),
+            KeyCode::Down if row + 1 < rows.len() => self.at = same_column(row + 1),
+            KeyCode::Home => self.at = start,
+            KeyCode::End => self.at = last(row),
+            KeyCode::Backspace if self.at > 0 => {
+                self.at -= 1;
+                self.text.remove(self.at);
+            }
+            KeyCode::Delete if self.at < self.text.len() => _ = self.text.remove(self.at),
+            KeyCode::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
+            _ => {}
+        }
+    }
+
+    fn lines(&self) -> Vec<Line<'static>> {
+        let rows = self.rows();
+        let row = self.row(&rows);
+        let text = |from: usize, to: usize| self.text[from..to].iter().collect::<String>();
+        let line = |(i, &(start, end)): (usize, &(usize, usize))| {
+            if i != row {
+                Line::from(text(start, end))
+            } else if self.at >= end {
+                Line::from(text(start, end) + "█")
+            } else {
+                Line::from(vec![text(start, self.at).into(), text(self.at, self.at + 1).reversed(), text(self.at + 1, end).into()])
+            }
+        };
+        rows.iter().enumerate().map(line).collect()
+    }
 }
 
 #[derive(Default)]
@@ -113,18 +202,20 @@ struct ClassPage {
 
 pub fn run(config: Option<PathBuf>) -> Result<()> {
     let mut app = Tui::new(Session::new(config));
-    ratatui::run(|terminal| -> Result<()> {
+    app.session.assistant.restore();
+    let result = ratatui::run(|terminal| -> Result<()> {
+        // Else every line of a pasted text would be sent as a request.
+        execute!(std::io::stdout(), EnableBracketedPaste)?;
         loop {
             app.session.poll();
             terminal.draw(|f| app.draw(f))?;
-            if event::poll(Duration::from_millis(100))?
-                && let Some(key) = event::read()?.as_key_press_event()
-                && app.on_key(key.code)
-            {
+            if event::poll(Duration::from_millis(100))? && app.on_event(event::read()?) {
                 return Ok(());
             }
         }
-    })?;
+    });
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    result?;
     // Only now is the terminal back in its normal state.
     if app.restart { Err(update::restart()?.exec().into()) } else { Ok(()) }
 }
@@ -195,6 +286,62 @@ impl Tui {
         let settings = Settings::new(session.form(), all.collect());
         let list = ListState::default().with_selected(Some(1));
         Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, assistant: None, details: Some(0), restart: false }
+    }
+
+    /// Returns true to quit.
+    fn on_event(&mut self, event: Event) -> bool {
+        if let Event::Paste(text) = &event {
+            if let Some(editor) = self.editor() {
+                editor.insert(text);
+                return false;
+            }
+            // Never as keys: a pasted `y` would agree to something.
+            if self.takes_text() {
+                text.chars().filter(|c| !c.is_control()).for_each(|c| _ = self.on_key(KeyCode::Char(c)));
+            }
+            return false;
+        }
+        let Some(key) = event.as_key_press_event() else { return false };
+        // Many terminals send Shift+Enter as a plain Enter, but all know one of these.
+        let new_line = match key.code {
+            KeyCode::Enter => key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL),
+            KeyCode::Char('j') => key.modifiers.contains(KeyModifiers::CONTROL),
+            _ => false,
+        };
+        if new_line && let Some(editor) = self.editor() {
+            editor.insert("\n");
+            return false;
+        }
+        self.on_key(key.code)
+    }
+
+    /// Whether a field of one line is open. In the same order as the pages get their keys.
+    fn takes_text(&self) -> bool {
+        if self.settings.open {
+            return self.settings.typing();
+        }
+        if let Some(review) = &self.review {
+            return review.settings.typing();
+        }
+        if self.confirm.is_some() {
+            return false;
+        }
+        if self.images.open {
+            return self.images.typing.is_some();
+        }
+        if self.nodes.is_some() {
+            return self.new_node.is_some();
+        }
+        self.assistant.is_none() && self.tools.is_some()
+    }
+
+    /// The field for a request, while it takes text.
+    fn editor(&mut self) -> Option<&mut Editor> {
+        let covered = self.settings.open || self.review.is_some() || self.confirm.is_some() || self.images.open || self.nodes.is_some();
+        if covered || self.session.assistant.busy() {
+            return None;
+        }
+        self.assistant.as_mut().map(|page| &mut page.typed)
     }
 
     /// Returns true to quit.
@@ -603,11 +750,9 @@ impl Tui {
             _ if busy => {}
             KeyCode::Enter => {
                 page.scroll = 0;
-                self.session.assistant.send(&std::mem::take(&mut page.typed));
+                self.session.assistant.send(&page.typed.take());
             }
-            KeyCode::Backspace => _ = page.typed.pop(),
-            KeyCode::Char(c) => page.typed.push(c),
-            _ => {}
+            _ => page.typed.on_key(key),
         }
     }
 
@@ -654,6 +799,10 @@ impl Tui {
             }
             add(" ", "", plain);
         }
+        if !assistant.draft.trim().is_empty() {
+            add(assistant.draft.trim(), "", plain);
+            add(" ", "", plain);
+        }
         if assistant.thinking() {
             add("Thinking...", "", plain.dim());
         }
@@ -666,7 +815,20 @@ What you write and what the commands print is sent to the model named above.", "
     }
 
     fn draw_assistant(&mut self, f: &mut Frame) {
-        let [body, input, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(3), Constraint::Length(1)]).areas(f.area());
+        let area = f.area();
+        let mut typed = vec![Line::from("")];
+        let mut cursor = 0;
+        if let Some(editor) = self.editor() {
+            // One column is left for the cursor at the end of a full row.
+            editor.width = area.width.saturating_sub(3) as usize;
+            typed = editor.lines();
+            cursor = editor.row(&editor.rows());
+        }
+        // The field grows with the text, and then it scrolls with the cursor.
+        let size = typed.len().min((area.height / 3).max(1) as usize);
+        let from = (cursor + 1).saturating_sub(size);
+        let field = Constraint::Length(size as u16 + 2);
+        let [body, input, footer] = Layout::vertical([Constraint::Fill(1), field, Constraint::Length(1)]).areas(area);
         let lines = self.assistant_lines(body.width.saturating_sub(2) as usize, body.height as usize);
         let title = format!(" Assistant: {} ", self.session.assistant_name());
         let busy = self.session.assistant.busy();
@@ -676,16 +838,11 @@ What you write and what the commands print is sent to the model named above.", "
         page.scroll = page.scroll.min(lines.len().saturating_sub(height));
         let end = lines.len() - page.scroll;
         f.render_widget(Paragraph::new(lines[end.saturating_sub(height)..end].to_vec()).block(block("").title(title.bold())), body);
-        // The end of a long text is what is being typed.
-        let room = input.width.saturating_sub(4) as usize;
-        let skip = page.typed.chars().count().saturating_sub(room);
-        let typed: String = page.typed.chars().skip(skip).collect();
-        let text = if busy { Line::from("") } else { Line::from(format!("{typed}█")) };
-        f.render_widget(Paragraph::new(text).block(block(" Your request ")), input);
+        f.render_widget(Paragraph::new(typed[from..from + size].to_vec()).block(block(" Your request ")), input);
         let hint = match (asking, busy) {
             (true, _) => " y run  n do not run  PgUp/PgDn scroll  Esc back",
             (_, true) => " s stop  PgUp/PgDn scroll  Esc back, the work goes on",
-            _ => " Enter send  F2 new conversation  PgUp/PgDn scroll  Esc back",
+            _ => " Enter send  Alt+Enter new line  F2 new conversation  PgUp/PgDn scroll  Esc back",
         };
         f.render_widget(Line::from(hint).dim(), footer);
     }
@@ -923,6 +1080,10 @@ impl Settings {
     fn new(form: Result<Form, String>, rows: Vec<Row<&'static Field>>) -> Self {
         let list = ListState::default().with_selected(Some(1));
         Self { open: false, form, list, rows, editing: None, addons: None, versions: None, models: None, models_wanted: false, classes: None, message: String::new() }
+    }
+
+    fn typing(&self) -> bool {
+        self.editing.is_some() || self.classes.as_ref().is_some_and(|c| c.text.is_some())
     }
 
     /// Keys go to a text or a list that is open inside the page.
@@ -1432,6 +1593,63 @@ mod tests {
         assert!(screen(&mut app).contains("deletes or replaces something: run it? y/n: asked"));
         app.on_key(KeyCode::Esc);
         assert!(app.assistant.is_none());
+    }
+
+    #[test]
+    fn a_request_can_have_several_lines() {
+        let mut app = Tui::new(Session::new(Some("/nonexistent/mkctl.toml".into())));
+        app.on_key(KeyCode::Char('a'));
+        let key = |code, modifiers| Event::Key(event::KeyEvent::new(code, modifiers));
+        app.on_event(Event::Paste("one\r\ntwo\rthree".into()));
+        app.on_event(key(KeyCode::Enter, KeyModifiers::ALT));
+        app.on_event(key(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        app.on_event(key(KeyCode::Char('x'), KeyModifiers::NONE));
+        let text = screen(&mut app);
+        assert!(["one", "two", "three", "x█"].iter().all(|t| text.contains(t)) && app.session.assistant.items.is_empty(), "{text}");
+        for code in [KeyCode::Up, KeyCode::Up, KeyCode::End, KeyCode::Char('!'), KeyCode::Up, KeyCode::Home, KeyCode::Delete] {
+            app.on_key(code);
+        }
+        assert_eq!(app.assistant.as_mut().unwrap().typed.take(), "one\nwo\nthree!\n\nx");
+        // A long text does not push the conversation off the screen, and the cursor stays in sight.
+        app.on_event(Event::Paste((0..50).map(|i| format!("row{i}\n")).collect()));
+        let text = screen(&mut app);
+        assert!(text.contains("row49") && !text.contains("row20") && text.contains("you decide"), "{text}");
+        // Pasted text is never an answer to a question.
+        let call = Call { program: "helm".into(), args: vec!["uninstall".into(), "db".into()], ..Default::default() };
+        app.session.assistant.ask_for(call);
+        app.on_event(Event::Paste("yes".into()));
+        assert!(app.session.assistant.asking().is_some());
+        app.on_key(KeyCode::Char('n'));
+        app.on_key(KeyCode::Esc);
+        assert!(!app.on_event(Event::Paste("q".into())) && app.assistant.is_none());
+        app.settings.open = true;
+        app.settings.form = Ok(Form::new(crate::config::Config::default()));
+        app.settings.editing = Some(String::new());
+        app.on_event(Event::Paste("a\nb".into()));
+        assert_eq!(app.settings.editing.as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn the_cursor_moves_by_the_rows_of_the_screen() {
+        let mut e = Editor { width: 10, ..Default::default() };
+        e.insert("aaaa bbb cccc dddddddddddddd");
+        assert_eq!(e.rows(), [(0, 9), (9, 19), (19, 28)]);
+        assert_eq!(e.row(&e.rows()), 2);
+        e.on_key(KeyCode::Up);
+        e.on_key(KeyCode::End);
+        assert_eq!((e.at, e.row(&e.rows())), (18, 1));
+        e.on_key(KeyCode::Up);
+        assert_eq!((e.at, e.row(&e.rows())), (8, 0));
+        e.on_key(KeyCode::Down);
+        assert_eq!(e.at, 17);
+        e.on_key(KeyCode::Home);
+        e.on_key(KeyCode::Backspace);
+        assert_eq!(e.take(), "aaaa bbbcccc dddddddddddddd");
+        assert_eq!(e.rows(), [(0, 0)]);
+        for key in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right, KeyCode::Home, KeyCode::End, KeyCode::Backspace, KeyCode::Delete] {
+            e.on_key(key);
+        }
+        assert_eq!(e.at, 0);
     }
 
     #[test]
