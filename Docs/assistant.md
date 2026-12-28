@@ -82,6 +82,16 @@ The provider you chose gets what you write, your pictures, the names of the sett
 each. That can be logs, environment variables of pods and `mkctl config`. The GitHub token and the key of the API are never in it.
 If nothing may leave your computer, use `openai` with a local server.
 
+## Tokens
+
+The model remembers nothing, so with every step it gets the whole conversation again. What the provider still has in its cache costs
+less. The window, the text interface and `mkctl ask` show how many tokens this conversation sent, how much of that came from the cache,
+and how many were received. Compatible servers at an address of your own may not report it.
+
+- Start a new conversation for another subject: the old one is not sent any more.
+- The cache is empty after a pause, so the first request in a long old conversation costs the most.
+- `mkctl` leaves repeated lines out of the output, and the copy of the manifest that `kubectl apply` keeps. You see all of it.
+
 ## Conversations are kept
 
 You can close `mkctl` and go on later: the window and the text interface open with the last conversation. The earlier ones are in

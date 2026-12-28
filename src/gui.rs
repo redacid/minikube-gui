@@ -1185,18 +1185,21 @@ impl Gui {
                 choose = round_button(ui, idle, BORDER, "Add pictures", |p, center, color| lines(p, center, color, &plus)).clicked();
                 ui.label(RichText::new("Shift+Enter: new line   Ctrl+V: picture from the clipboard").size(11.5).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let used = RichText::new(self.session.assistant.usage.text()).size(11.5).color(MUTED);
+                    let used = |ui: &mut Ui| _ = ui.add(egui::Label::new(used).truncate()).on_hover_text("In this conversation. What comes from the cache of the provider costs less.");
                     if self.session.assistant.busy() {
                         let square = |p: &egui::Painter, center, color| _ = p.rect_filled(egui::Rect::from_center_size(center, Vec2::splat(11.0)), 2.5, color);
                         if round_button(ui, true, ERROR, "Stop", square).clicked() {
                             self.session.assistant.stop();
                         }
-                        return;
+                        return used(ui);
                     }
                     let assistant = &self.session.assistant;
                     let ready = assistant.attaching == 0 && (!self.chat.question.trim().is_empty() || !assistant.attached.is_empty());
                     let arrow: [&[(f32, f32)]; 2] = [&[(0.0, 7.0), (0.0, -6.0)], &[(-5.5, -1.0), (0.0, -6.5), (5.5, -1.0)]];
                     let clicked = round_button(ui, ready, pink, "Send", |p, center, color| lines(p, center, color, &arrow)).clicked();
                     send = ready && (clicked || enter);
+                    used(ui);
                 });
             });
             if send {

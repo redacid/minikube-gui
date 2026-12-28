@@ -119,12 +119,15 @@ struct Saved {
     items: Vec<Item>,
     history: Vec<String>,
     results: String,
+    /// Older files have none.
+    #[serde(default)]
+    usage: ai::Usage,
 }
 
 enum Event {
     /// The message as far as it is written.
     Draft(String),
-    Answer(Result<Step, String>),
+    Answer(Result<(Step, ai::Usage), String>),
     Line(String),
     Finished(Result<(), String>),
     Attached(Result<Picture, String>),
@@ -154,6 +157,8 @@ pub struct Assistant {
     history: Vec<String>,
     /// Outputs the model has not seen yet.
     results: String,
+    /// Tokens of this conversation.
+    pub usage: ai::Usage,
     /// Commands of the last answer still to be run, as indexes of `items`.
     queue: VecDeque<usize>,
     thinking: bool,
@@ -171,7 +176,7 @@ pub struct Assistant {
 impl Assistant {
     pub fn new(config_path: Option<PathBuf>, elevate: &'static str) -> Self {
         let (tx, rx) = channel();
-        Self { config_path, dir: None, talks: vec![], id: now().to_string(), title: String::new(), pictures: vec![], attached: vec![], attaching: 0, notice: String::new(), elevate, items: vec![], history: vec![], results: String::new(), queue: VecDeque::new(), thinking: false, draft: String::new(), rounds: 0, cancel: Arc::default(), changed: false, tx, rx }
+        Self { config_path, dir: None, talks: vec![], id: now().to_string(), title: String::new(), pictures: vec![], attached: vec![], attaching: 0, notice: String::new(), elevate, items: vec![], history: vec![], results: String::new(), usage: ai::Usage::default(), queue: VecDeque::new(), thinking: false, draft: String::new(), rounds: 0, cancel: Arc::default(), changed: false, tx, rx }
     }
 
     /// Goes on with the conversation from the last time, and keeps it from now on.
@@ -225,7 +230,7 @@ impl Assistant {
         // Only a name: the file says what is read and sent.
         let data = |file: &str| Path::new(file).file_name().and_then(|f| std::fs::read(dir.join(f)).ok()).unwrap_or_default();
         self.pictures = saved.pictures.into_iter().map(|(turn, name, file)| (turn, Picture { name, data: data(&file).into() })).collect();
-        (self.items, self.history, self.results) = (saved.items, saved.history, saved.results);
+        (self.items, self.history, self.results, self.usage) = (saved.items, saved.history, saved.results, saved.usage);
         let open = |i: &Item| matches!(i, Item::Command { state: State::Waiting | State::Asking | State::Running, .. });
         self.queue = (0..self.items.len()).filter(|i| open(&self.items[*i])).collect();
         let (why, first) = match self.state() {
@@ -309,7 +314,7 @@ impl Assistant {
             pictures.push((*turn, picture.name.clone(), name));
         }
         let (items, history, results) = without_secrets(&self.items, &self.history, &self.results);
-        let saved = Saved { title: self.title.clone(), used: now(), pictures, items, history, results };
+        let saved = Saved { title: self.title.clone(), used: now(), pictures, items, history, results, usage: self.usage };
         if let Ok(text) = serde_json::to_string(&saved)
             && let Err(e) = crate::config::write_private(&file, &text)
         {
@@ -537,7 +542,8 @@ impl Assistant {
                 }
                 Event::Draft(text) => self.draft = clean(&text),
                 Event::Answer(Err(e)) => self.take_back(clean(&e)),
-                Event::Answer(Ok(step)) => {
+                Event::Answer(Ok((step, usage))) => {
+                    self.usage.add(usage);
                     self.thinking = false;
                     self.draft.clear();
                     // As the model sees it later.
@@ -668,7 +674,37 @@ fn result(call: &Call, output: &str, how: &str) -> String {
     format!("Output of `{}` ({how}):\n{}\n\n", call.line(), shorten(output).trim_end())
 }
 
+/// Leaves out what costs tokens and says nothing: the copy of the manifest that `kubectl apply` keeps, and lines that repeat.
+fn tidy(output: &str) -> String {
+    const COPY: &str = "kubectl.kubernetes.io/last-applied-configuration";
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut lines = output.lines().peekable();
+    let mut tidy = String::new();
+    while let Some(line) = lines.next() {
+        tidy.push_str(line);
+        if line.trim_start().trim_start_matches('"').strip_prefix(COPY).is_some_and(|l| l.trim_start_matches('"').starts_with(':')) {
+            tidy.truncate(tidy.len() - line.len() + indent(line));
+            tidy.push_str("[last-applied-configuration left out]");
+            // In YAML the value goes on in deeper lines.
+            while lines.next_if(|l| indent(l) > indent(line)).is_some() {}
+        } else if !line.trim().is_empty() {
+            let mut more = 0;
+            while lines.next_if_eq(&line).is_some() {
+                more += 1;
+            }
+            match more {
+                0 => {}
+                1 => tidy.push_str(&format!("\n{line}")),
+                _ => tidy.push_str(&format!("\n[the same line {more} more times]")),
+            }
+        }
+        tidy.push('\n');
+    }
+    tidy
+}
+
 fn shorten(output: &str) -> String {
+    let output = &tidy(output);
     let chars = output.chars().count();
     if chars > MAX_OUTPUT {
         let head: String = output.chars().take(MAX_OUTPUT / 2).collect();
@@ -964,6 +1000,16 @@ mod tests {
     }
 
     #[test]
+    fn output_is_tidied_for_the_model() {
+        let yaml = "metadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: |\n      {\"a\":1}\n    b: c\n  name: x\n";
+        assert_eq!(tidy(yaml), "metadata:\n  annotations:\n    [last-applied-configuration left out]\n    b: c\n  name: x\n");
+        let json = "{\n  \"kubectl.kubernetes.io/last-applied-configuration\": \"{}\\n\",\n  \"b\": 1\n}\n";
+        assert_eq!(tidy(json), "{\n  [last-applied-configuration left out]\n  \"b\": 1\n}\n");
+        assert_eq!(tidy("a\na\nb\nb\nb\nb\n\n\n\nc"), "a\na\nb\n[the same line 3 more times]\n\n\n\nc\n");
+        assert_eq!(tidy(""), "");
+    }
+
+    #[test]
     fn only_harmless_reading_runs_by_itself() {
         for line in [
             "kubectl get pods -A -o wide", "kubectl logs web-0 -n shop --tail=50", "kubectl rollout status sts/db --timeout=50s",
@@ -1012,7 +1058,7 @@ mod tests {
         a.items.push(Item::User("x".into()));
         a.history.push("x".into());
         a.thinking = true;
-        answers.iter().for_each(|text| a.tx.send(Event::Answer(ai::parse(text).map_err(|e| e.to_string()))).unwrap());
+        answers.iter().for_each(|text| a.tx.send(Event::Answer(ai::parse(text).map(|s| (s, ai::Usage::default())).map_err(|e| e.to_string()))).unwrap());
         a.poll();
         a
     }
@@ -1133,7 +1179,7 @@ mod tests {
         a.tx.send(Event::Draft("All is".into())).unwrap();
         a.poll();
         assert!(a.draft == "All is" && a.thinking());
-        a.tx.send(Event::Answer(ai::parse(r#"{"message":"All is well"}"#).map_err(|e| e.to_string()))).unwrap();
+        a.tx.send(Event::Answer(ai::parse(r#"{"message":"All is well"}"#).map(|s| (s, ai::Usage::default())).map_err(|e| e.to_string()))).unwrap();
         a.poll();
         assert!(a.draft.is_empty() && a.items.len() == 2);
     }

@@ -136,6 +136,9 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
   interface and `ask --continue` call. `Session::new` does not, so that tests never touch the conversation of the user.
 - An answer of a model arrives in pieces of JSON. `ai::written` reads the message out of the unfinished text only to show it; commands
   are taken from the complete answer alone.
+- The cache of a provider works only while a request begins exactly like the one before. Only add to the end of a conversation, and put
+  nothing that changes, such as a time or a temporary folder, before it. Claude Code cuts a line break off the end of the last block, so
+  `ai::transcript` puts it at the beginning of the next one. Check with the tokens that `mkctl ask` prints.
 - After an update the running program is still the old one, and its own path ends in ` (deleted)`. Use `update::exe`.
 - Ask `api.github.com` only through `github::get`: it adds the token and explains a used up limit. Never print the token.
 - `PATH` of a program started from a menu can differ from the one in a terminal.

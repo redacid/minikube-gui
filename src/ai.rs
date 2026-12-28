@@ -3,6 +3,7 @@ use crate::assistant::{Step, run};
 use crate::config::Config;
 use crate::picture::Picture;
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,16 +66,55 @@ pub struct Turn {
     pub pictures: Vec<(usize, Picture)>,
 }
 
+/// Tokens of the requests, as the provider counted them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Usage {
+    /// All that was sent, also what came from the cache.
+    pub sent: u64,
+    pub cached: u64,
+    pub received: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: Usage) {
+        self.sent += other.sent;
+        self.cached += other.cached;
+        self.received += other.received;
+    }
+
+    /// Nothing if the provider did not say.
+    pub fn text(&self) -> String {
+        let short = |n: u64| if n < 1000 { n.to_string() } else { format!("{:.1}k", n as f64 / 1000.0) };
+        match self.sent {
+            0 => String::new(),
+            sent => format!("{} tokens sent, {}% from the cache, {} received", short(sent), self.cached * 100 / sent, short(self.received)),
+        }
+    }
+
+    /// Anthropic counts what goes through the cache apart. The parts of a stream repeat the numbers, the last are the final ones.
+    fn anthropic<'a>(parts: impl Iterator<Item = &'a Value>) -> Self {
+        let (mut new, mut wrote, mut cached, mut received) = (0, 0, 0, 0);
+        for usage in parts {
+            let set = |n: &mut u64, key: &str| *n = usage[key].as_u64().unwrap_or(*n);
+            set(&mut new, "input_tokens");
+            set(&mut wrote, "cache_creation_input_tokens");
+            set(&mut cached, "cache_read_input_tokens");
+            set(&mut received, "output_tokens");
+        }
+        Self { sent: new + wrote + cached, cached, received }
+    }
+}
+
 /// Asks for the next step. `history` is by turns the user and the model, the user first and last.
-pub fn ask(cfg: &Config, system: &str, history: &[Turn], cancel: &AtomicBool, say: Say) -> Result<Step> {
+pub fn ask(cfg: &Config, system: &str, history: &[Turn], cancel: &AtomicBool, say: Say) -> Result<(Step, Usage)> {
     let dir = TempDir::new()?;
-    let text = match cfg.ai_provider.as_str() {
+    let (text, usage) = match cfg.ai_provider.as_str() {
         "claude" => claude(cfg, system, history, &dir.0, cancel, say)?,
         "codex" => codex(cfg, system, history, &dir.0, cancel)?,
         "anthropic" => anthropic(cfg, system, history, &dir.0, cancel, say)?,
         _ => openai(cfg, system, history, &dir.0, cancel, say)?,
     };
-    parse(&text)
+    Ok((parse(&text)?, usage))
 }
 
 /// Takes the JSON object out of the answer: some models put words or a code block around it.
@@ -147,10 +187,28 @@ impl Drop for TempDir {
     }
 }
 
-/// The agents take one text, not a list of turns.
-fn transcript(history: &[Turn]) -> String {
-    let turns = history.iter().enumerate().map(|(i, Turn { text, .. })| format!("<{0}>\n{text}\n</{0}>", if i % 2 == 0 { "user" } else { "assistant" }));
-    format!("The conversation so far. Give the next answer of the assistant.\n\n{}", turns.collect::<Vec<_>>().join("\n"))
+/// The agents take one message, not a list of turns. Later requests only add to the end, for the cache of the provider.
+fn transcript(history: &[Turn]) -> Vec<String> {
+    let turn = |(i, turn): (usize, &Turn)| {
+        // No line break at the end: Claude Code cuts it off, and only there, so the next request would not begin the same.
+        let before = if i == 0 { "The conversation so far. Give the next answer of the assistant.\n\n" } else { "\n" };
+        format!("{before}<{0}>\n{1}\n</{0}>", if i % 2 == 0 { "user" } else { "assistant" }, turn.text)
+    };
+    history.iter().enumerate().map(turn).collect()
+}
+
+/// Each turn is a block of its own: the cache works by whole blocks.
+fn claude_content(history: &[Turn]) -> Vec<Value> {
+    let text = |text: String| json!({"type": "text", "text": text});
+    let turns = transcript(history).into_iter().zip(history);
+    turns.flat_map(|(words, turn)| match content("", turn.pictures.iter(), anthropic_picture) {
+        Value::Array(mut blocks) => {
+            blocks.pop();
+            blocks.push(text(words));
+            blocks
+        }
+        _ => vec![text(words)],
+    }).collect()
 }
 
 /// A program started from a menu often has no `~/.local/bin` in `PATH`, where the agents install themselves.
@@ -190,7 +248,7 @@ fn last_lines(text: &str) -> String {
 }
 
 /// Without tools, settings and MCP servers of the user: the only way to act is the answer.
-fn claude(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
+fn claude(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<(String, Usage)> {
     let mut cmd = agent("claude");
     cmd.current_dir(dir).args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--setting-sources", ""]);
     cmd.args(["--no-session-persistence", "--system-prompt", system, "--json-schema", &schema().to_string()]);
@@ -198,8 +256,7 @@ fn claude(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &Ato
         cmd.args(["--model", &cfg.ai_model]);
     }
     let pieces = Pieces::new(say);
-    let content = content(&transcript(history), history.iter().flat_map(|t| &t.pictures), anthropic_picture);
-    let input = json!({"type": "user", "message": {"role": "user", "content": content}});
+    let input = json!({"type": "user", "message": {"role": "user", "content": claude_content(history)}});
     let (out, result) = output(cmd, &format!("{input}\n"), TIME, cancel, &|line| {
         let event = &serde_json::from_str::<Value>(line).unwrap_or_default()["event"];
         match event["type"].as_str() {
@@ -218,20 +275,30 @@ fn claude(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &Ato
     if answer["is_error"] == true {
         bail!("Claude Code: {}", answer["result"].as_str().unwrap_or("unknown error"));
     }
-    Ok(match &answer["structured_output"] {
+    let text = match &answer["structured_output"] {
         Value::Null => answer["result"].as_str().unwrap_or_default().into(),
         step => step.to_string(),
-    })
+    };
+    Ok((text, Usage::anthropic(std::iter::once(&answer["usage"]))))
 }
 
-fn codex(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool) -> Result<String> {
-    let (form, answer) = (dir.join("schema.json"), dir.join("answer"));
+/// What Codex adds to every request and the assistant has no use for, also the skills of the user. Unknown names do no harm.
+const CODEX_OFF: [&str; 7] = [
+    "web_search=\"disabled\"", "features.image_generation=false", "features.goals=false", "skills.include_instructions=false",
+    "include_environment_context=false", "include_permissions_instructions=false", "include_apps_instructions=false",
+];
+
+fn codex(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool) -> Result<(String, Usage)> {
+    let (form, answer, role) = (dir.join("schema.json"), dir.join("answer"), dir.join("role.md"));
     std::fs::write(&form, schema().to_string())?;
-    let work = dir.join("work");
-    std::fs::create_dir(&work)?;
+    // In place of its long instructions for programming. Ours stay in the message, where every version of Codex reads them.
+    std::fs::write(&role, "Follow the instructions at the beginning of the message.")?;
     let mut cmd = agent("codex");
-    cmd.current_dir(work).args(["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only"]);
+    // Codex names the folder at the beginning of the request: another one each time would leave nothing to the cache.
+    cmd.current_dir("/").args(["exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only"]);
     cmd.args(["--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--color", "never", "--output-schema"]).arg(form).arg("--output-last-message").arg(&answer);
+    cmd.arg("-c").arg(format!("model_instructions_file={}", json!(role)));
+    CODEX_OFF.iter().for_each(|off| _ = cmd.args(["-c", off]));
     if !cfg.ai_model.is_empty() {
         cmd.args(["--model", &cfg.ai_model]);
     }
@@ -241,9 +308,31 @@ fn codex(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &Atom
         cmd.arg(format!("--image={}", file.display()));
     }
     cmd.args(["--", "-"]);
-    let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), TIME, cancel, &|_| ());
-    explain(result, &out)?;
-    std::fs::read_to_string(answer).context("Codex gave no answer")
+    let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history).concat()), TIME, cancel, &|_| ());
+    let (said, usage) = codex_events(&out);
+    explain(result, &said)?;
+    Ok((std::fs::read_to_string(answer).context("Codex gave no answer")?, usage))
+}
+
+/// What went wrong, in words, and the tokens.
+fn codex_events(out: &str) -> (String, Usage) {
+    let (mut said, mut usage) = (vec![], Usage::default());
+    for line in out.lines() {
+        let Some(event) = serde_json::from_str::<Value>(line).ok().filter(Value::is_object) else {
+            said.push(line.to_string());
+            continue;
+        };
+        let count = |key: &str| event["usage"][key].as_u64().unwrap_or_default();
+        usage.add(Usage { sent: count("input_tokens"), cached: count("cached_input_tokens"), received: count("output_tokens") });
+        if let Some(error) = event["message"].as_str().filter(|_| event["type"] == "error").or(event["error"]["message"].as_str()) {
+            // It can be the whole answer of the API.
+            let answer: Value = serde_json::from_str(error).unwrap_or_default();
+            said.push(answer["error"]["message"].as_str().unwrap_or(error).into());
+        }
+    }
+    // An error is reported twice.
+    said.dedup();
+    (said.join("\n"), usage)
 }
 
 /// Sends JSON with curl and gives the events of the answer. `piece` finds the new text in one.
@@ -338,7 +427,7 @@ fn turns(history: &[Turn], block: fn(&Picture) -> Value) -> Vec<Value> {
     history.iter().enumerate().map(|(i, t)| json!({"role": role(i), "content": content(&t.text, t.pictures.iter(), block)})).collect()
 }
 
-fn anthropic(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
+fn anthropic(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<(String, Usage)> {
     let mut headers = anthropic_headers(cfg)?;
     let model = if cfg.ai_model.is_empty() { ANTHROPIC_MODEL } else { &cfg.ai_model };
     let mut body = json!({
@@ -356,7 +445,9 @@ fn anthropic(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &
         body["fallbacks"] = "default".into();
     }
     let url = format!("{}/v1/messages", base(cfg, "https://api.anthropic.com"));
-    anthropic_text(&post(&url, &headers, &body, dir, cancel, anthropic_piece, say)?)
+    let events = post(&url, &headers, &body, dir, cancel, anthropic_piece, say)?;
+    let usage = Usage::anthropic(events.iter().flat_map(|e| [&e["message"]["usage"], &e["usage"]]));
+    Ok((anthropic_text(&events)?, usage))
 }
 
 fn anthropic_piece(event: &Value) -> &str {
@@ -378,13 +469,25 @@ fn anthropic_text(events: &[Value]) -> Result<String> {
 }
 
 /// Only what every compatible server knows; the form of the answer is in the instructions.
-fn openai(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
+fn openai(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<(String, Usage)> {
     ensure!(!cfg.ai_model.is_empty(), "choose the model in the settings, on the Assistant tab");
     let mut messages = vec![json!({"role": "system", "content": system})];
     messages.extend(turns(history, openai_picture));
-    let body = json!({"model": cfg.ai_model, "messages": messages, "stream": true});
+    let mut body = json!({"model": cfg.ai_model, "messages": messages, "stream": true});
+    if cfg.ai_url.is_empty() {
+        // Not every compatible server knows it.
+        body["stream_options"] = json!({"include_usage": true});
+    }
     let url = format!("{}/chat/completions", base(cfg, "https://api.openai.com/v1"));
-    openai_text(&post(&url, &openai_headers(cfg), &body, dir, cancel, openai_piece, say)?)
+    let events = post(&url, &openai_headers(cfg), &body, dir, cancel, openai_piece, say)?;
+    Ok((openai_text(&events)?, openai_usage(&events)))
+}
+
+/// Some servers repeat it in every event: the last one counts.
+fn openai_usage(events: &[Value]) -> Usage {
+    let Some(usage) = events.iter().rev().map(|e| &e["usage"]).find(|u| u["prompt_tokens"].is_u64()) else { return Usage::default() };
+    let count = |n: &Value| n.as_u64().unwrap_or_default();
+    Usage { sent: count(&usage["prompt_tokens"]), cached: count(&usage["prompt_tokens_details"]["cached_tokens"]), received: count(&usage["completion_tokens"]) }
 }
 
 fn openai_piece(event: &Value) -> &str {
@@ -548,6 +651,35 @@ data: {\"choices\":[{\"delta\":{\"content\":\"}\"},\"finish_reason\":\"stop\"}]}
         assert_eq!(text(r#"{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}"#, openai_text).unwrap(), "{}");
         assert!(text(r#"{"choices":[{"message":{"content":"{"},"finish_reason":"length"}]}"#, openai_text).is_err());
         assert!(super::events("<html>").is_err());
+    }
+
+    #[test]
+    fn tokens_are_counted_for_every_provider() {
+        let stream = [
+            json!({"message": {"usage": {"input_tokens": 5, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 900, "output_tokens": 1}}}),
+            json!({"usage": {"output_tokens": 40}}),
+        ];
+        let usage = Usage::anthropic(stream.iter().flat_map(|e| [&e["message"]["usage"], &e["usage"]]));
+        assert_eq!(usage, Usage { sent: 1005, cached: 900, received: 40 });
+        assert_eq!(usage.text(), "1.0k tokens sent, 89% from the cache, 40 received");
+        let usage = openai_usage(&[json!({"usage": {"prompt_tokens": 10, "completion_tokens": 2}}), json!({"usage": null})]);
+        assert_eq!(usage, Usage { sent: 10, cached: 0, received: 2 });
+        assert_eq!(openai_usage(&[json!({})]).text(), "");
+        let out = "{\"type\":\"error\",\"message\":\"{\\\"error\\\":{\\\"message\\\":\\\"no such model\\\"}}\"}\n{\"type\":\"turn.failed\",\"error\":{\"message\":\"no such model\"}}\n\
+            {\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":7,\"cached_input_tokens\":4,\"output_tokens\":1}}\nnot signed in";
+        assert_eq!(codex_events(out), ("no such model\nnot signed in".into(), Usage { sent: 7, cached: 4, received: 1 }));
+    }
+
+    #[test]
+    fn a_longer_conversation_begins_like_the_shorter_one() {
+        let turn = |text: &str, pictures| Turn { text: text.into(), pictures };
+        let picture = Picture { name: "a".into(), data: b"foo".to_vec().into() };
+        let history = [turn("why", vec![]), turn("so", vec![]), turn("and this", vec![(1, picture)])];
+        let (short, long) = (claude_content(&history[..1]), claude_content(&history));
+        assert_eq!(short[..], long[..1]);
+        assert_eq!((long.len(), &long[2]["text"], &long[3]["type"]), (5, &json!("Picture 1:"), &json!("image")));
+        assert_eq!(long[4]["text"], "\n<user>\nand this\n</user>");
+        assert!(transcript(&history).concat().starts_with(&transcript(&history[..1]).concat()));
     }
 
     #[test]

@@ -952,13 +952,15 @@ What you write, your pictures and what the commands print are sent to the model 
         let lines = self.assistant_lines(body.width.saturating_sub(2) as usize, body.height as usize);
         let name = self.session.assistant.title();
         let title = format!(" Assistant: {}{}{name} ", self.session.assistant_name(), if name.is_empty() { "" } else { "  ·  " });
+        let used = self.session.assistant.usage.text();
+        let used = if used.is_empty() { used } else { format!(" {used} ") };
         let busy = self.session.assistant.busy();
         let asking = self.session.assistant.asking().is_some();
         let Some(page) = &mut self.assistant else { return };
         let height = body.height.saturating_sub(2) as usize;
         page.scroll = page.scroll.min(lines.len().saturating_sub(height));
         let end = lines.len() - page.scroll;
-        f.render_widget(Paragraph::new(lines[end.saturating_sub(height)..end].to_vec()).block(block("").title(title.bold())), body);
+        f.render_widget(Paragraph::new(lines[end.saturating_sub(height)..end].to_vec()).block(block("").title(title.bold()).title_bottom(Line::from(used).dim().right_aligned())), body);
         let assistant = &self.session.assistant;
         let mut label = vec![" Your request ".bold()];
         label.extend(assistant.attached.iter().map(|p| format!("[{}] ", p.name).fg(rgb(BLUE))));

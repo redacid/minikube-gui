@@ -467,6 +467,10 @@ fn ask(config: Option<PathBuf>, text: &str, images: &[PathBuf], go_on: Option<St
         }
         assistant.send(&text);
         let failed = follow(&mut assistant, terminal)?;
+        let used = assistant.usage.text();
+        if !used.is_empty() {
+            eprintln!("\n{used}");
+        }
         if once {
             return if failed { Err(anyhow!("the assistant did not finish")) } else { Ok(()) };
         }
