@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.2 - 2026-12-28
+
+### Added
+
+- Add a list of models to the settings of the assistant, read from Claude Code, Codex or the API
+- Add answers of the assistant that appear while they are written, a conversation that is kept after closing, and requests of several lines in the text interface
+- Add pictures to requests to the assistant, and a list of conversations to open, rename and delete; a new field with a round send button
+
+### Fixed
+
+- Fix the manifest of a command that stayed folded when the assistant asked whether to run it
+
 ## 0.3.1 - 2026-12-26
 
 ### Changed
