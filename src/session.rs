@@ -1,4 +1,5 @@
 //! State shared by the TUI and the GUI: one background action, its log, and periodic status.
+use crate::about;
 use crate::ai::{self, Model};
 use crate::assistant::{self, Assistant, Call};
 use crate::config::Config;
@@ -29,6 +30,7 @@ enum Event {
     Models(Source, Result<Vec<Model>, String>),
     /// Whether the user asked for it, and the newer version if there is one.
     Update(bool, Result<Option<Release>, String>),
+    Stars(Option<u64>),
     /// With the number of the request, as a later one makes it useless.
     Facts(usize, Result<Facts, String>),
 }
@@ -56,6 +58,9 @@ pub struct Session {
     /// Result of the last check for a new version of mkctl, `None` before the first one.
     pub update: Option<Result<Option<Release>, String>>,
     pub update_checking: bool,
+    /// On GitHub, `None` until read.
+    pub stars: Option<u64>,
+    stars_loading: bool,
     /// A new version was installed, this process is still the old one.
     pub updated: bool,
     update_at: Option<Instant>,
@@ -78,7 +83,7 @@ impl Session {
     pub fn new(config_path: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
         let assistant = Assistant::new(config_path.clone(), "pkexec");
-        Self { assistant, settings_changed: false, config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, models: None, models_loading: None, update: None, update_checking: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
+        Self { assistant, settings_changed: false, config_path, log: vec![], running: None, status: None, images: None, images_loading: false, tools: None, tools_loading: false, offers: None, offers_loading: false, models: None, models_loading: None, update: None, update_checking: false, stars: None, stars_loading: false, updated: false, update_at: None, facts: None, facts_id: 0, status_pending: false, status_at: None, tx, rx }
     }
 
     /// Read again for every use, so edits apply without a restart.
@@ -222,6 +227,25 @@ impl Session {
         });
     }
 
+    /// Reads the number of stars. A failure says nothing: it only leaves the number out.
+    pub fn load_stars(&mut self) {
+        if !std::mem::replace(&mut self.stars_loading, true) {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Event::Stars(about::stars().ok()));
+            });
+        }
+    }
+
+    /// Shows a page in the browser. Returns false if it cannot, and says why in the output.
+    pub fn browse(&mut self, url: &str) -> bool {
+        let result = about::open(url);
+        if let Err(e) = &result {
+            self.push(format!("ERROR: {e:#}"));
+        }
+        result.is_ok()
+    }
+
     /// The version to offer.
     pub fn new_version(&self) -> Option<&Release> {
         self.update.as_ref()?.as_ref().ok()?.as_ref().filter(|_| !self.updated)
@@ -358,6 +382,10 @@ impl Session {
                         self.update = Some(found);
                     }
                 }
+                Event::Stars(stars) => {
+                    self.stars = stars.or(self.stars);
+                    self.stars_loading = false;
+                }
                 Event::Images(images) => {
                     self.images = Some(images);
                     self.images_loading = false;
@@ -387,6 +415,7 @@ impl Session {
             self.update_at = Some(Instant::now());
             if self.config().is_ok_and(|c| c.check_updates) {
                 self.check_update(false);
+                self.load_stars();
             }
         }
         if !self.status_pending && self.status_at.is_none_or(|t| t.elapsed() > STATUS_INTERVAL) {

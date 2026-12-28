@@ -1,3 +1,4 @@
+mod about;
 mod ai;
 mod assistant;
 mod config;
@@ -74,6 +75,9 @@ enum Cmd {
         /// Start on the page of the assistant
         #[arg(long, conflicts_with_all = ["settings", "images", "nodes", "tools"])]
         assistant: bool,
+        /// Start on the page about mkctl
+        #[arg(long, conflicts_with_all = ["settings", "images", "nodes", "tools", "assistant"])]
+        about: bool,
     },
     /// Ask the AI assistant, or let it change something: it shows every change first
     Ask {
@@ -156,6 +160,8 @@ enum Cmd {
         #[arg(long)]
         no_backup: bool,
     },
+    /// Show the version of mkctl, its documentation, source code and stars on GitHub
+    About,
     /// Show the Kubernetes versions to choose from and the VM image a new cluster gets
     Versions,
     /// Install kubectl, minikube, helm, k9s or virtctl; the first two if none is named
@@ -257,13 +263,14 @@ fn run(cli: Cli) -> Result<()> {
     let action = match cli.cmd {
         Cmd::Root(cmd) => return root::execute(cmd, &runner),
         Cmd::Tui => return tui::run(cli.config),
-        Cmd::Gui { settings, images, nodes, tools, assistant } => {
+        Cmd::Gui { settings, images, nodes, tools, assistant, about } => {
             let page = match (settings, images, nodes, tools) {
                 (true, ..) => gui::Page::Settings,
                 (_, true, ..) => gui::Page::Images,
                 (.., true, _) => gui::Page::Nodes,
                 (.., true) => gui::Page::Tools,
                 _ if assistant => gui::Page::Assistant,
+                _ if about => gui::Page::About,
                 _ => gui::Page::Cluster,
             };
             return gui::run(cli.config, page);
@@ -383,6 +390,17 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Token => Action::ServiceAccount,
         Cmd::ApiCheck => Action::ApiCheck,
         Cmd::DiskExtend { size_gb, no_backup } => Action::DiskExtend { size_gb, backup: !no_backup },
+        Cmd::About => {
+            // Only for the token.
+            let _ = Config::load(cli.config.as_deref());
+            println!("mkctl {}, license {}\n{}\n", update::CURRENT, about::LICENSE, about::TEXT);
+            println!("Documentation: {}\nSource code:   {}", about::docs(), about::SOURCE);
+            match about::stars() {
+                Ok(stars) => println!("Stars:         {stars}. Add yours on the page with the source code"),
+                Err(e) => eprintln!("WARNING: cannot read the number of stars: {e:#}"),
+            }
+            return Ok(());
+        }
         Cmd::Versions => return print_versions(&Config::load(cli.config.as_deref())?),
         Cmd::Install { list: true, .. } => return print_tools(&Config::load(cli.config.as_deref())?),
         Cmd::Update { check } => {

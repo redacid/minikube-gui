@@ -82,7 +82,7 @@ program that failed; the commands `mkctl` runs are in it too, on lines that begi
 
 `mkctl` has no service in the background and collects no data about you. It downloads what you ask for, such as tools and their
 lists of versions, metrics-server, Longhorn or the patched VM image. While the window or the text interface is open, it asks GitHub
-every hour for a new version of itself, unless you [switch that off](settings.md#application). minikube downloads its own images.
+every hour for a new version of itself and the number of its stars, unless you [switch that off](settings.md#application). minikube downloads its own images.
 
 Only the assistant sends out what you write and what is in the cluster, and only when you use it:
 [What leaves your computer](assistant.md#what-leaves-your-computer).

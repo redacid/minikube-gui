@@ -11,7 +11,7 @@ The commands act on the developer's real cluster and computer.
   `storage`, `metrics`, `dns`, `token`, `disk-extend`, `install`, `update`, and `image` with anything but `list`. The same goes for
   `minikube` and `kubectl` commands that change something.
 - `ask` sends data to an AI provider and costs money: run it only to test the assistant, with a temporary cluster.
-- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `update --check`, `versions`, `--help`.
+- Safe to run: `status`, `config`, `node list`, `image list`, `addons --list`, `storage --list`, `install --list`, `update --check`, `versions`, `about`, `--help`.
 - To test cluster changes, use a separate profile through `--config FILE`, and delete it afterwards. Compare
   `~/.minikube/profiles/minikube/config.json` before and after. Do not run `dns` for a test profile: it changes the host.
 - `make release`, `make push-tag` and pushing a `v*` tag publish a release: only when asked. Try them in a clone with a local
@@ -55,6 +55,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/longhorn.rs` | Longhorn: its release manifest with our settings put in, version checks, waiting until it is ready |
 | `src/nodes.rs`, `images.rs`, `tools.rs`, `info.rs` | Nodes; images; versions of kubectl, minikube, helm, k9s and virtctl; live cluster details |
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
+| `src/about.rs` | What the page About shows: links, the stars on GitHub; opening a page in the browser |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
 | `src/assistant.rs` | The AI assistant: the conversation, which commands run at once, wait for the user or never run, the instructions for the model |
 | `src/picture.rs` | Pictures for the assistant: reading, making them smaller, encoding |
@@ -143,5 +144,6 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - Ask `api.github.com` only through `github::get`: it adds the token and explains a used up limit. Never print the token.
 - `PATH` of a program started from a menu can differ from the one in a terminal.
 - Icons of buttons are characters of the fonts bundled with egui, which have only some. A test in `gui.rs` finds missing ones.
+- eframe is built without its library for links. `Gui::ui` takes the clicked ones and opens them with `Session::browse`.
 - eframe and egui 0.38 differ from most examples online: `App::logic` and `App::ui`, and panels are shown inside a `Ui`.
   Check the documentation of the version in `Cargo.toml`.

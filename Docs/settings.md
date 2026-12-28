@@ -225,7 +225,7 @@ Which model answers in the [assistant](assistant.md).
 | Setting | In the file | Default | Meaning |
 |---|---|---|---|
 | Install tools into | `install_dir` | `/usr/local/bin` | A full path or one that starts with `~/`. See [Which copy is used](tools.md#which-copy-is-used) |
-| Look for new versions of mkctl at the start and every hour | `check_updates` | on | Asks GitHub for the list of releases, nothing is installed by itself. See [Update](start.md#update-and-remove-mkctl) |
+| Look for new versions of mkctl at the start and every hour | `check_updates` | on | Asks GitHub for the list of releases and the number of stars, nothing is installed by itself. See [Update](start.md#update-and-remove-mkctl) |
 | GitHub token, for more requests an hour | `github_token` | | See [GitHub token](#github-token) |
 
 ### GitHub token

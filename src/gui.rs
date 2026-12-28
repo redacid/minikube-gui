@@ -1,3 +1,4 @@
+use crate::about;
 use crate::ai::Model;
 use crate::assistant::{Call, Item, State, Talk};
 use crate::github;
@@ -49,6 +50,7 @@ pub enum Page {
     Tools,
     Assistant,
     Settings,
+    About,
 }
 
 /// What is open and typed on the page of the assistant.
@@ -149,7 +151,7 @@ pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
     let picture = egui::ColorImage::from_rgba_unmultiplied([logo.width as usize, logo.height as usize], &logo.rgba);
     let options = eframe::NativeOptions {
         // On Wayland the icon comes from the menu entry of this name.
-        viewport: egui::ViewportBuilder::default().with_icon(logo).with_app_id("mkctl").with_inner_size([1180.0, 780.0]).with_min_inner_size([860.0, 520.0]),
+        viewport: egui::ViewportBuilder::default().with_icon(logo).with_app_id("mkctl").with_inner_size([1180.0, 780.0]).with_min_inner_size([860.0, 560.0]),
         ..Default::default()
     };
     let mut session = Session::new(config);
@@ -159,6 +161,9 @@ pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
     }
     if page == Page::Tools {
         session.load_tools();
+    }
+    if page == Page::About {
+        session.load_stars();
     }
     let form = session.form();
     let start = move |cc: &eframe::CreationContext<'_>| {
@@ -316,8 +321,21 @@ impl eframe::App for Gui {
             Page::Tools => self.tools_page(ui),
             Page::Assistant => self.assistant_page(ui),
             Page::Settings => self.settings_page(ui),
+            Page::About => self.about_page(ui),
         }
         self.confirm_dialog(ui.ctx());
+        // eframe opens links only with one more library.
+        let mut links = vec![];
+        ui.ctx().output_mut(|o| {
+            o.commands.retain(|c| match c {
+                egui::OutputCommand::OpenUrl(link) => {
+                    links.push(link.url.clone());
+                    false
+                }
+                _ => true,
+            });
+        });
+        links.iter().for_each(|url| _ = self.session.browse(url));
     }
 }
 
@@ -340,6 +358,7 @@ impl Gui {
             (Page::Tools, "Tools", "🔧", settings::CYAN),
             (Page::Assistant, "Assistant", "💬", settings::PINK),
             (Page::Settings, "Settings", "⚙", settings::PURPLE),
+            (Page::About, "About", "ℹ", settings::YELLOW),
         ] {
             let active = self.page == page;
             let title = if page == Page::Settings && unsaved { format!("{title}  •") } else { title.to_string() };
@@ -355,6 +374,9 @@ impl Gui {
                 }
                 if page == Page::Tools {
                     self.session.load_tools();
+                }
+                if page == Page::About {
+                    self.session.load_stars();
                 }
                 if page == Page::Settings {
                     self.session.retry_offers();
@@ -376,6 +398,7 @@ impl Gui {
                 ui.painter().circle_filled(rect.center(), 5.0, color);
                 ui.colored_label(color, text);
             });
+            self.star_button(ui);
             if self.session.updated {
                 self.restart_button(ui);
             } else if let Some(new) = self.session.new_version() {
@@ -384,6 +407,46 @@ impl Gui {
                     self.request(Action::Update(new.clone()));
                 }
             }
+        });
+    }
+
+    /// The number of stars, and the page where the user can add one.
+    fn star_button(&mut self, ui: &mut Ui) {
+        let stars = self.session.stars.map(|n| n.to_string()).unwrap_or_default();
+        let content = (icon("⭐", rgb(settings::YELLOW)), "Star on GitHub", egui::Atom::grow(), RichText::new(stars).strong());
+        if ui.add(egui::Button::new(content).min_size(Vec2::new(162.0, 32.0))).on_hover_text("Opens the page of mkctl, where you can give it a star").clicked() {
+            self.session.browse(about::SOURCE);
+        }
+    }
+
+    fn about_page(&mut self, ui: &mut Ui) {
+        self.output_panel(ui);
+        let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(18, 14));
+        egui::CentralPanel::default().frame(page).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.label(RichText::new("About").size(22.0).strong());
+                card(ui, rgb(settings::YELLOW), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(72.0)));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("mkctl").size(24.0).strong().color(ACCENT));
+                            ui.colored_label(MUTED, format!("Version {}, license {}", update::CURRENT, about::LICENSE));
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.label(about::TEXT);
+                    ui.add_space(6.0);
+                    egui::Grid::new("links").spacing([16.0, 8.0]).show(ui, |ui| {
+                        for (name, url) in [("Documentation", about::docs()), ("Source code", about::SOURCE.into())] {
+                            ui.label(name);
+                            ui.hyperlink(url);
+                            ui.end_row();
+                        }
+                    });
+                });
+                self.update_card(ui);
+            });
         });
     }
 

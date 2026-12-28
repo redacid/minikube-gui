@@ -38,12 +38,14 @@ One action runs at a time. Its output appears at the bottom of the window as it 
 | **Tools** | Versions of [`kubectl`, `minikube`, `helm`, `k9s` and `virtctl`](tools.md), and of `mkctl` |
 | **Assistant** | [An AI assistant](assistant.md) that looks into the cluster and changes it when you agree |
 | **Settings** | All settings in tabs, with **Save**, **Revert** and **Load defaults** |
+| **About** | What `mkctl` is, its version, and links to the documentation and the source code |
 
-The dot at the bottom left shows whether the cluster is running.
+The dot at the bottom left shows whether the cluster is running. **Star on GitHub** above it shows how many
+stars `mkctl` has, and opens its page, where you can add yours.
 
 Select text with the mouse and copy it with `Ctrl+C`. **Copy** above the output copies all of it.
 
-`mkctl gui --settings`, `--images`, `--nodes`, `--tools` and `--assistant` open the window on that page.
+`mkctl gui --settings`, `--images`, `--nodes`, `--tools`, `--assistant` and `--about` open the window on that page.
 
 ## Text interface
 
@@ -58,6 +60,7 @@ The last line always shows the keys that work now. `j` and `k` move like the arr
 | `↑` `↓`, `Enter` | Choose an action and run it |
 | `Tab` | Settings |
 | `n`, `i`, `t`, `a` | Nodes, images, tools, [assistant](assistant.md) |
+| `b` | About `mkctl`: `d` opens the documentation, `s` the source code, where you can give it a star |
 | `o` | Switch between details of the cluster and the output |
 | `u` | Check for a new version of `mkctl`, install it, and restart |
 | `PgUp` `PgDn` | Scroll |

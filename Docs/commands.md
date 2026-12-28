@@ -28,13 +28,14 @@ These change nothing.
 | `mkctl install --list` | Copies and published versions of the [tools](tools.md), and the search order |
 | `mkctl versions` | Kubernetes versions to choose from, and the VM image a new cluster gets |
 | `mkctl update --check` | Whether there is a new version of `mkctl` |
+| `mkctl about` | The version of `mkctl`, its documentation, source code and number of stars on GitHub |
 | `mkctl api-check` | Answer of the API to the saved token |
 
 ## Interfaces
 
 | Command | What it does |
 |---|---|
-| `mkctl gui` | Opens the window. `--settings`, `--images`, `--nodes`, `--tools` or `--assistant` choose the page |
+| `mkctl gui` | Opens the window. `--settings`, `--images`, `--nodes`, `--tools`, `--assistant` or `--about` choose the page |
 | `mkctl tui` | Opens the text interface |
 | `mkctl ask` | A conversation with the [assistant](assistant.md); `mkctl ask "REQUEST"` answers one request. `--yes` does not count here: it asks before every change |
 | `mkctl ask --image FILE "REQUEST"` | Sends a picture with the request. Repeat `--image` for more |

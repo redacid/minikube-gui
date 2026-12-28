@@ -1,3 +1,4 @@
+use crate::about;
 use crate::ai::Model;
 use crate::assistant::{Assistant, Item, State, Talk};
 use crate::github;
@@ -8,7 +9,7 @@ use crate::ops::{Action, MENU, Status};
 use crate::picture::Picture;
 use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
-use crate::settings::{BLUE, Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
+use crate::settings::{BLUE, Field, Form, GROUPS, Kind, Rgb, YELLOW, addon_hint, toggle_item};
 use crate::storage::{self, FIELDS, TEMPLATES};
 use crate::tools::{self, TOOLS, ToolInfo};
 use crate::update;
@@ -44,6 +45,7 @@ struct Tui {
     new_node: Option<(bool, String)>,
     tools: Option<ToolPage>,
     assistant: Option<AssistantPage>,
+    about: bool,
     /// Show cluster details instead of the output, scrolled down by this many lines.
     details: Option<usize>,
     /// Quit to start the new version.
@@ -369,7 +371,7 @@ impl Tui {
         let all = GROUPS.iter().flat_map(|g| std::iter::once((g.title, g.color, None)).chain(fields(g)));
         let settings = Settings::new(session.form(), all.collect());
         let list = ListState::default().with_selected(Some(1));
-        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, assistant: None, details: Some(0), restart: false }
+        Self { session, list, rows, confirm: None, review: None, scroll: 0, settings, images: ImagePage::default(), nodes: None, new_node: None, tools: None, assistant: None, about: false, details: Some(0), restart: false }
     }
 
     /// Returns true to quit.
@@ -459,6 +461,22 @@ impl Tui {
             self.on_tool_key(key);
             return false;
         }
+        if self.confirm.is_none() && self.about {
+            let url = match key {
+                KeyCode::Esc | KeyCode::Char('q' | 'b') => {
+                    self.about = false;
+                    return false;
+                }
+                KeyCode::Char('d') => about::docs(),
+                KeyCode::Char('s') => about::SOURCE.into(),
+                _ => return false,
+            };
+            if !self.session.browse(&url) {
+                self.about = false;
+                self.show_output();
+            }
+            return false;
+        }
         if let Some((action, _)) = self.confirm.take() {
             if key == KeyCode::Char('y') {
                 self.start(action);
@@ -481,6 +499,10 @@ impl Tui {
             }
             KeyCode::Char('n') => self.nodes = Some(0),
             KeyCode::Char('a') => self.assistant = Some(AssistantPage::default()),
+            KeyCode::Char('b') => {
+                self.about = true;
+                self.session.load_stars();
+            }
             KeyCode::Char('t') => {
                 self.tools = Some(ToolPage::default());
                 self.session.load_tools();
@@ -647,6 +669,10 @@ impl Tui {
         if self.assistant.is_some() {
             return self.draw_assistant(f);
         }
+        if self.about {
+            self.draw_about(f);
+            return self.draw_confirm(f);
+        }
         if self.tools.is_some() {
             self.draw_tools(f);
             return self.draw_confirm(f);
@@ -668,7 +694,8 @@ impl Tui {
                 ListItem::new(Line::from(vec![format!("  {} ", icon.plain).fg(rgb(icon.color)), (*title).into()]))
             }
         });
-        let list = List::new(items).block(block(" mkctl ")).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)).bold());
+        let stars = self.session.stars.map_or(String::new(), |n| format!(" ★ {n} on GitHub "));
+        let list = List::new(items).block(block(" mkctl ").title_bottom(Line::from(stars).fg(rgb(YELLOW)))).highlight_style(Style::new().bg(Color::Rgb(45, 52, 68)).bold());
         f.render_stateful_widget(list, menu, &mut self.list);
         let news = if self.session.updated {
             Some(" The new version of mkctl is installed: press u to restart ".to_string())
@@ -690,7 +717,7 @@ impl Tui {
 
         let hint = match &self.session.running {
             Some(a) => format!(" Running: {}...  PgUp/PgDn scroll", a.title()),
-            None => " ↑↓ select  Enter run  Tab settings  n nodes  i images  t tools  a assistant  u update  o details/output  PgUp/PgDn scroll  q quit".into(),
+            None => " ↑↓ select  Enter run  Tab settings  n nodes  i images  t tools  a assistant  b about  u update  o details/output  PgUp/PgDn scroll  q quit".into(),
         };
         f.render_widget(Line::from(hint).dim(), footer);
         self.draw_confirm(f);
@@ -989,6 +1016,22 @@ What you write, your pictures and what the commands print are sent to the model 
             _ => " Enter send  Alt+Enter new line  F2 new  F3 conversations  F4 picture  PgUp/PgDn  Esc back",
         };
         f.render_widget(Line::from(hint).dim(), footer);
+    }
+
+    fn draw_about(&self, f: &mut Frame) {
+        let [body, footer] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
+        let stars = self.session.stars.map_or("?".to_string(), |n| n.to_string());
+        let text = vec![
+            Line::from(vec!["mkctl ".bold(), format!("{}, license {}", update::CURRENT, about::LICENSE).into()]),
+            Line::default(),
+            about::TEXT.into(),
+            Line::default(),
+            Line::from(vec!["Documentation  ".dim(), about::docs().fg(rgb(BLUE))]),
+            Line::from(vec!["Source code    ".dim(), about::SOURCE.fg(rgb(BLUE))]),
+            Line::from(vec!["Stars          ".dim(), format!("★ {stars}").fg(rgb(YELLOW)), "  Press s and add yours on the page".into()]),
+        ];
+        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block(" About ")), body);
+        f.render_widget(Line::from(" d documentation  s source code and star  Esc back").dim(), footer);
     }
 
     fn draw_tools(&self, f: &mut Frame) {
@@ -2086,6 +2129,18 @@ mod tests {
         app.on_key(KeyCode::Enter);
         let cfg = app.settings.form.as_ref().unwrap().to_config().unwrap();
         assert!(cfg.addons.contains(&"dashboard".to_string()) && !cfg.addons.contains(&"registry".to_string()));
+    }
+
+    #[test]
+    fn the_page_about_mkctl_shows_the_stars() {
+        let mut app = Tui::new(Session::new(None));
+        assert!(!screen(&mut app).contains("on GitHub"));
+        app.session.stars = Some(42);
+        assert!(screen(&mut app).contains("★ 42 on GitHub"));
+        app.about = true;
+        let page = screen(&mut app);
+        assert!(page.contains("★ 42") && page.contains(about::SOURCE) && page.contains(&about::docs()) && page.contains(update::CURRENT));
+        assert!(!app.on_key(KeyCode::Char('q')) && !app.about);
     }
 
     #[test]
