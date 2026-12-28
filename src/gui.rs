@@ -1361,7 +1361,9 @@ fn command_card(ui: &mut Ui, call: &Call, state: State, output: &str, changes: &
         ui.add(egui::Label::new(RichText::new(call.line()).monospace()).wrap());
         changes.iter().for_each(|c| _ = ui.label(c));
         if !call.input.is_empty() {
-            egui::CollapsingHeader::new("Input").default_open(state == State::Asking).show(ui, |ui| {
+            // It is drawn closed while the command waits, and egui remembers that: another id opens it for the question.
+            let asking = state == State::Asking;
+            egui::CollapsingHeader::new("Input").id_salt(("input", asking)).default_open(asking).show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(&call.input).monospace()).wrap());
             });
         }
