@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3 - 2026-12-28
+
+### Changed
+
+- Change the assistant to spend fewer tokens: the cache of the provider works for Claude Code and Codex, and every conversation shows its tokens
+
 ## 0.3.2 - 2026-12-28
 
 ### Added
