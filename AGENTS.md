@@ -57,6 +57,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 | `src/vm_image.rs` | Choosing the VM image; finding, downloading and verifying the patched one |
 | `src/update.rs` | New versions of `mkctl` itself: finding, verifying, installing over a deb, an rpm or a single file |
 | `src/assistant.rs` | The AI assistant: the conversation, which commands run at once, wait for the user or never run, the instructions for the model |
+| `src/picture.rs` | Pictures for the assistant: reading, making them smaller, encoding |
 | `src/ai.rs` | Models behind the assistant: Claude Code, Codex, the APIs of Anthropic and OpenAI; the lists of models they have |
 | `src/github.rs` | Requests to the API of GitHub: the token from the settings, the limit and what to say about it |
 | `src/offers.rs` | What a new cluster can be made of: published Kubernetes versions, and the VM image behind each choice |
@@ -131,7 +132,7 @@ gui.rs (egui) ────┴─> session.rs ──┘                          
 - `minikube start` with other settings changes an existing cluster in place, so `deploy` refuses an existing profile.
 - The number in the name of the standard VM image can differ from the version of minikube, so `offers.rs` reads it from `minikube start --help`.
 - Files of a release are found by the ends of their names in `update.rs`. Installed copies cannot be changed: keep the names.
-- The conversation of the assistant is kept in `~/.local/state/mkctl`, but only after `Assistant::restore`, which the window, the text
+- The conversations of the assistant are kept in `~/.local/state/mkctl`, but only after `Assistant::restore`, which the window, the text
   interface and `ask --continue` call. `Session::new` does not, so that tests never touch the conversation of the user.
 - An answer of a model arrives in pieces of JSON. `ai::written` reads the message out of the unfinished text only to show it; commands
   are taken from the complete answer alone.

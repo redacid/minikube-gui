@@ -10,6 +10,7 @@ mod longhorn;
 mod nodes;
 mod offers;
 mod ops;
+mod picture;
 mod plan;
 mod root;
 mod run;
@@ -21,7 +22,7 @@ mod tui;
 mod update;
 mod vm_image;
 
-use anyhow::{Result, bail, anyhow};
+use anyhow::{Context, Result, bail, anyhow};
 use clap::{Parser, Subcommand};
 use assistant::{Assistant, Item, State};
 use config::Config;
@@ -81,9 +82,21 @@ enum Cmd {
         /// List the models of the chosen provider, for ai_model in the settings
         #[arg(long, conflicts_with = "text")]
         models: bool,
-        /// Go on with the conversation of the window and the text interface
-        #[arg(long = "continue", conflicts_with = "models")]
-        go_on: bool,
+        /// Add a picture to the request, can be repeated
+        #[arg(long, value_name = "FILE")]
+        image: Vec<PathBuf>,
+        /// Go on with a conversation of the window and the text interface, the last one if there is no ID, and keep it
+        #[arg(long = "continue", value_name = "ID", num_args = 0..=1, require_equals = true, default_missing_value = "")]
+        go_on: Option<String>,
+        /// List the conversations with their IDs
+        #[arg(long, exclusive = true)]
+        list: bool,
+        /// Give a conversation another name
+        #[arg(long, num_args = 2, value_names = ["ID", "NAME"], exclusive = true)]
+        rename: Option<Vec<String>>,
+        /// Delete a conversation
+        #[arg(long, value_name = "ID", exclusive = true)]
+        delete: Option<String>,
     },
     /// Show cluster state and differences from the config
     Status,
@@ -261,7 +274,22 @@ fn run(cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Ask { text, go_on, .. } => return ask(cli.config, &text.join(" "), go_on, runner.elevate),
+        Cmd::Ask { list: true, .. } => {
+            for talk in kept(cli.config, runner.elevate).talks {
+                println!("{}  {:<12} {}", talk.id, talk.age(), talk.title);
+            }
+            return Ok(());
+        }
+        Cmd::Ask { rename: Some(words), .. } => return kept(cli.config, runner.elevate).rename(&words[0], &words[1]),
+        Cmd::Ask { delete: Some(id), .. } => {
+            let mut assistant = kept(cli.config, runner.elevate);
+            let talk = assistant.talks.iter().find(|t| t.id == id).with_context(|| format!("there is no conversation {id}"))?;
+            if !cli.yes {
+                confirm(&format!("Delete the conversation \"{}\" with its pictures?", talk.title))?;
+            }
+            return assistant.remove(&id);
+        }
+        Cmd::Ask { text, image, go_on, .. } => return ask(cli.config, &text.join(" "), &image, go_on, runner.elevate),
         Cmd::Status => return print_status(&Config::load(cli.config.as_deref())?),
         Cmd::Config => {
             let mut cfg = Config::load(cli.config.as_deref())?;
@@ -406,23 +434,28 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// A conversation in the terminal. `--yes` does not count here: nobody has seen yet what would be agreed to.
-fn ask(config: Option<PathBuf>, text: &str, go_on: bool, elevate: &'static str) -> Result<()> {
+fn ask(config: Option<PathBuf>, text: &str, images: &[PathBuf], go_on: Option<String>, elevate: &'static str) -> Result<()> {
     let cfg = Config::load(config.as_deref())?;
     let terminal = std::io::stdin().is_terminal();
-    println!("{} gets what you write and what the commands print.", ai::name(&cfg));
+    println!("{} gets what you write, your pictures and what the commands print.", ai::name(&cfg));
     let mut assistant = Assistant::new(config, elevate);
-    if go_on {
+    if let Some(id) = go_on {
         assistant.restore();
+        if !id.is_empty() {
+            assistant.open(&id)?;
+        }
         for item in &assistant.items {
             match item {
                 Item::User(text) => println!("\n> {text}"),
+                Item::Picture(n) => println!("> [{}]", picture_name(&assistant, *n)),
                 Item::Model(text) | Item::Error(text) => println!("\n{text}"),
                 Item::Command { call, state, .. } => println!("\n$ {}\n  {}", call.line(), if *state == State::Done { "done" } else { "not done" }),
             }
         }
     }
     let mut text = text.to_string();
-    let once = !text.is_empty();
+    let once = !text.is_empty() || !images.is_empty();
+    assistant.attached = images.iter().map(|i| picture::Picture::load(&tools::expand(&i.to_string_lossy()))).collect::<Result<_>>()?;
     loop {
         if !once {
             print!("\n> ");
@@ -438,6 +471,17 @@ fn ask(config: Option<PathBuf>, text: &str, go_on: bool, elevate: &'static str) 
             return if failed { Err(anyhow!("the assistant did not finish")) } else { Ok(()) };
         }
     }
+}
+
+/// With the conversations of the window and the text interface.
+fn kept(config: Option<PathBuf>, elevate: &'static str) -> Assistant {
+    let mut assistant = Assistant::new(config, elevate);
+    assistant.restore();
+    assistant
+}
+
+fn picture_name(assistant: &Assistant, n: usize) -> &str {
+    assistant.pictures.get(n).map_or("picture", |(_, p)| &p.name)
 }
 
 /// Prints what is new, or all of it if the model began again.
@@ -466,7 +510,7 @@ fn follow(assistant: &mut Assistant, terminal: bool) -> Result<bool> {
         }
         while let Some(item) = assistant.items.get(next) {
             match item {
-                Item::User(_) => {}
+                Item::User(_) | Item::Picture(_) => {}
                 Item::Model(text) => {
                     print_rest(&mut shown, text)?;
                     println!();

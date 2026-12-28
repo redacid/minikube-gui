@@ -142,7 +142,7 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
         // Private, because docker-env may hold proxy credentials, and there may be a token.
-        let write = || write_private(path, &toml::to_string(self)?);
+        let write = || write_private(path, toml::to_string(self)?);
         write().with_context(|| format!("saving {}", crate::tools::short(path)))
     }
 
@@ -237,7 +237,7 @@ impl Config {
 
 /// `$XDG_CONFIG_HOME/mkctl/config.toml`, normally under `~/.config`.
 /// Written aside and renamed, so a failure cannot leave half a file.
-pub fn write_private(path: &Path, text: &str) -> Result<()> {
+pub fn write_private(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -245,7 +245,7 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
     tmp.push(".tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(content.as_ref())?;
     file.sync_all()?;
     Ok(std::fs::rename(&tmp, path)?)
 }

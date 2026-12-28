@@ -1,6 +1,7 @@
 //! Models behind the assistant: Claude Code or Codex on this computer, the API of Anthropic, or one compatible with OpenAI.
 use crate::assistant::{Step, run};
 use crate::config::Config;
+use crate::picture::Picture;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -56,8 +57,16 @@ fn schema() -> Value {
 /// Gets the message of the answer as far as it is written.
 pub type Say<'a> = &'a (dyn Fn(String) + Sync);
 
+/// What the user or the model said.
+#[derive(Clone, Default)]
+pub struct Turn {
+    pub text: String,
+    /// With their numbers in the conversation, by which the text names them.
+    pub pictures: Vec<(usize, Picture)>,
+}
+
 /// Asks for the next step. `history` is by turns the user and the model, the user first and last.
-pub fn ask(cfg: &Config, system: &str, history: &[String], cancel: &AtomicBool, say: Say) -> Result<Step> {
+pub fn ask(cfg: &Config, system: &str, history: &[Turn], cancel: &AtomicBool, say: Say) -> Result<Step> {
     let dir = TempDir::new()?;
     let text = match cfg.ai_provider.as_str() {
         "claude" => claude(cfg, system, history, &dir.0, cancel, say)?,
@@ -139,8 +148,8 @@ impl Drop for TempDir {
 }
 
 /// The agents take one text, not a list of turns.
-fn transcript(history: &[String]) -> String {
-    let turns = history.iter().enumerate().map(|(i, text)| format!("<{0}>\n{text}\n</{0}>", if i % 2 == 0 { "user" } else { "assistant" }));
+fn transcript(history: &[Turn]) -> String {
+    let turns = history.iter().enumerate().map(|(i, Turn { text, .. })| format!("<{0}>\n{text}\n</{0}>", if i % 2 == 0 { "user" } else { "assistant" }));
     format!("The conversation so far. Give the next answer of the assistant.\n\n{}", turns.collect::<Vec<_>>().join("\n"))
 }
 
@@ -181,15 +190,17 @@ fn last_lines(text: &str) -> String {
 }
 
 /// Without tools, settings and MCP servers of the user: the only way to act is the answer.
-fn claude(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
+fn claude(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
     let mut cmd = agent("claude");
-    cmd.current_dir(dir).args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--setting-sources", ""]);
+    cmd.current_dir(dir).args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--setting-sources", ""]);
     cmd.args(["--no-session-persistence", "--system-prompt", system, "--json-schema", &schema().to_string()]);
     if !cfg.ai_model.is_empty() {
         cmd.args(["--model", &cfg.ai_model]);
     }
     let pieces = Pieces::new(say);
-    let (out, result) = output(cmd, &transcript(history), TIME, cancel, &|line| {
+    let content = content(&transcript(history), history.iter().flat_map(|t| &t.pictures), anthropic_picture);
+    let input = json!({"type": "user", "message": {"role": "user", "content": content}});
+    let (out, result) = output(cmd, &format!("{input}\n"), TIME, cancel, &|line| {
         let event = &serde_json::from_str::<Value>(line).unwrap_or_default()["event"];
         match event["type"].as_str() {
             // The answer is the input of a tool. It comes again if it did not have the agreed form.
@@ -213,7 +224,7 @@ fn claude(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &A
     })
 }
 
-fn codex(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool) -> Result<String> {
+fn codex(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool) -> Result<String> {
     let (form, answer) = (dir.join("schema.json"), dir.join("answer"));
     std::fs::write(&form, schema().to_string())?;
     let work = dir.join("work");
@@ -224,7 +235,12 @@ fn codex(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &At
     if !cfg.ai_model.is_empty() {
         cmd.args(["--model", &cfg.ai_model]);
     }
-    cmd.arg("-");
+    for (n, picture) in history.iter().flat_map(|t| &t.pictures) {
+        let file = dir.join(format!("picture-{n}.{}", picture.extension()));
+        std::fs::write(&file, &*picture.data)?;
+        cmd.arg(format!("--image={}", file.display()));
+    }
+    cmd.args(["--", "-"]);
     let (out, result) = output(cmd, &format!("{system}\n\n{}", transcript(history)), TIME, cancel, &|_| ());
     explain(result, &out)?;
     std::fs::read_to_string(answer).context("Codex gave no answer")
@@ -299,12 +315,30 @@ fn openai_headers(cfg: &Config) -> Vec<String> {
     Some(&cfg.ai_key).filter(|k| !k.is_empty()).map(|k| format!("authorization: Bearer {k}")).into_iter().collect()
 }
 
-fn turns(history: &[String]) -> Vec<Value> {
-    let role = |i| if i % 2 == 0 { "user" } else { "assistant" };
-    history.iter().enumerate().map(|(i, text)| json!({"role": role(i), "content": text})).collect()
+fn anthropic_picture(picture: &Picture) -> Value {
+    json!({"type": "image", "source": {"type": "base64", "media_type": picture.mime(), "data": picture.base64()}})
 }
 
-fn anthropic(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
+fn openai_picture(picture: &Picture) -> Value {
+    json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", picture.mime(), picture.base64())}})
+}
+
+/// The text, or a list with the pictures before it.
+fn content<'a>(text: &str, pictures: impl Iterator<Item = &'a (usize, Picture)>, block: fn(&Picture) -> Value) -> Value {
+    let mut blocks: Vec<_> = pictures.flat_map(|(n, p)| [json!({"type": "text", "text": format!("Picture {n}:")}), block(p)]).collect();
+    if blocks.is_empty() {
+        return text.into();
+    }
+    blocks.push(json!({"type": "text", "text": text}));
+    blocks.into()
+}
+
+fn turns(history: &[Turn], block: fn(&Picture) -> Value) -> Vec<Value> {
+    let role = |i| if i % 2 == 0 { "user" } else { "assistant" };
+    history.iter().enumerate().map(|(i, t)| json!({"role": role(i), "content": content(&t.text, t.pictures.iter(), block)})).collect()
+}
+
+fn anthropic(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
     let mut headers = anthropic_headers(cfg)?;
     let model = if cfg.ai_model.is_empty() { ANTHROPIC_MODEL } else { &cfg.ai_model };
     let mut body = json!({
@@ -312,7 +346,7 @@ fn anthropic(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel:
         "max_tokens": 16000,
         "stream": true,
         "system": system,
-        "messages": turns(history),
+        "messages": turns(history, anthropic_picture),
         "cache_control": {"type": "ephemeral"},
         "output_config": {"format": {"type": "json_schema", "schema": schema()}},
     });
@@ -344,10 +378,10 @@ fn anthropic_text(events: &[Value]) -> Result<String> {
 }
 
 /// Only what every compatible server knows; the form of the answer is in the instructions.
-fn openai(cfg: &Config, system: &str, history: &[String], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
+fn openai(cfg: &Config, system: &str, history: &[Turn], dir: &Path, cancel: &AtomicBool, say: Say) -> Result<String> {
     ensure!(!cfg.ai_model.is_empty(), "choose the model in the settings, on the Assistant tab");
     let mut messages = vec![json!({"role": "system", "content": system})];
-    messages.extend(turns(history));
+    messages.extend(turns(history, openai_picture));
     let body = json!({"model": cfg.ai_model, "messages": messages, "stream": true});
     let url = format!("{}/chat/completions", base(cfg, "https://api.openai.com/v1"));
     openai_text(&post(&url, &openai_headers(cfg), &body, dir, cancel, openai_piece, say)?)
@@ -514,6 +548,17 @@ data: {\"choices\":[{\"delta\":{\"content\":\"}\"},\"finish_reason\":\"stop\"}]}
         assert_eq!(text(r#"{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}"#, openai_text).unwrap(), "{}");
         assert!(text(r#"{"choices":[{"message":{"content":"{"},"finish_reason":"length"}]}"#, openai_text).is_err());
         assert!(super::events("<html>").is_err());
+    }
+
+    #[test]
+    fn pictures_go_with_their_turn() {
+        let picture = Picture { name: "a".into(), data: b"foo".to_vec().into() };
+        let history = [Turn { text: "see".into(), pictures: vec![(1, picture)] }, Turn { text: "ok".into(), ..Default::default() }];
+        let sent = turns(&history, anthropic_picture);
+        assert_eq!(sent[0]["content"][0]["text"], "Picture 1:");
+        assert_eq!(sent[0]["content"][1]["source"], json!({"type": "base64", "media_type": "image/jpeg", "data": "Zm9v"}));
+        assert_eq!((&sent[0]["content"][2]["text"], &sent[1]["content"]), (&json!("see"), &json!("ok")));
+        assert_eq!(turns(&history, openai_picture)[0]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,Zm9v");
     }
 
     #[test]

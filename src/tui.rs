@@ -1,10 +1,11 @@
 use crate::ai::Model;
-use crate::assistant::{Item, State};
+use crate::assistant::{Assistant, Item, State, Talk};
 use crate::github;
 use crate::images::{Images, NoImages, human_size};
 use crate::nodes::{NewNodes, Node, can_add_control_plane};
 use crate::offers::Offers;
 use crate::ops::{Action, MENU, Status};
+use crate::picture::Picture;
 use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
 use crate::settings::{BLUE, Field, Form, GROUPS, Kind, Rgb, addon_hint, toggle_item};
@@ -59,8 +60,21 @@ struct Review {
 #[derive(Default)]
 struct AssistantPage {
     typed: Editor,
+    /// Path of a picture, while it is typed.
+    picture: Option<String>,
+    /// The list of conversations, while it is open.
+    talks: Option<TalkList>,
     /// Lines scrolled up from the end.
     scroll: usize,
+}
+
+#[derive(Default)]
+struct TalkList {
+    list: ListState,
+    /// The new name of the chosen one, while it is typed.
+    name: Option<String>,
+    /// Asks whether to delete the chosen one.
+    delete: bool,
 }
 
 /// A text of several lines with a cursor.
@@ -71,6 +85,76 @@ struct Editor {
     at: usize,
     /// Of the field, when it was drawn last. Up and down go by the rows on the screen.
     width: usize,
+}
+
+impl TalkList {
+    /// Returns true to close the list.
+    fn on_key(&mut self, key: KeyCode, session: &mut Session) -> bool {
+        let assistant = &mut session.assistant;
+        let Some(talk) = self.list.selected().and_then(|i| assistant.talks.get(i)).cloned() else {
+            return true;
+        };
+        let mut result = Ok(());
+        let mut close = false;
+        if let Some(name) = &mut self.name {
+            match key {
+                KeyCode::Char(c) => name.push(c),
+                KeyCode::Backspace => _ = name.pop(),
+                KeyCode::Esc => self.name = None,
+                KeyCode::Enter => {
+                    result = assistant.rename(&talk.id, name);
+                    self.name = None;
+                }
+                _ => {}
+            }
+        } else if std::mem::take(&mut self.delete) {
+            if key == KeyCode::Char('y') {
+                result = assistant.remove(&talk.id);
+                self.list.select(Some(0));
+                close = assistant.talks.is_empty();
+            }
+        } else {
+            match key {
+                KeyCode::Up => self.list.select_previous(),
+                KeyCode::Down => self.list.select_next(),
+                KeyCode::Char('r') => self.name = Some(talk.title),
+                KeyCode::Char('d') => self.delete = true,
+                KeyCode::Esc | KeyCode::F(3) => close = true,
+                KeyCode::Enter => {
+                    if talk.id != assistant.id {
+                        result = assistant.open(&talk.id);
+                    }
+                    close = true;
+                }
+                _ => {}
+            }
+        }
+        if let Err(e) = result {
+            assistant.notice = format!("{e:#}");
+            close = true;
+        }
+        close
+    }
+
+    fn draw(&mut self, f: &mut Frame, body: Rect, assistant: &Assistant) {
+        let area = body.inner(Margin::new(4, 2));
+        f.render_widget(Clear, area);
+        let row = |(i, talk): (usize, &Talk)| {
+            let chosen = self.list.selected() == Some(i);
+            let mark = if talk.id == assistant.id { "●" } else { " " };
+            match &self.name {
+                Some(name) if chosen => ListItem::new(format!(" {mark} {name}█")),
+                _ if chosen && self.delete => ListItem::new(format!(" {mark} Delete \"{}\" with its pictures? y/n", talk.title).red()),
+                _ => ListItem::new(Line::from(vec![format!(" {mark} {}  ", talk.title).into(), talk.age().dim()])),
+            }
+        };
+        let items: Vec<_> = assistant.talks.iter().enumerate().map(row).collect();
+        if items.is_empty() {
+            return f.render_widget(Paragraph::new(" There are no conversations yet").block(block(" Conversations ")), area);
+        }
+        let list = List::new(items).block(block(" Conversations ")).highlight_style(Style::new().reversed());
+        f.render_stateful_widget(list, area, &mut self.list);
+    }
 }
 
 impl Editor {
@@ -332,7 +416,10 @@ impl Tui {
         if self.nodes.is_some() {
             return self.new_node.is_some();
         }
-        self.assistant.is_none() && self.tools.is_some()
+        match &self.assistant {
+            Some(page) => page.picture.is_some() || page.talks.as_ref().is_some_and(|t| t.name.is_some()),
+            None => self.tools.is_some(),
+        }
     }
 
     /// The field for a request, while it takes text.
@@ -341,7 +428,7 @@ impl Tui {
         if covered || self.session.assistant.busy() {
             return None;
         }
-        self.assistant.as_mut().map(|page| &mut page.typed)
+        self.assistant.as_mut().filter(|page| page.picture.is_none() && page.talks.is_none()).map(|page| &mut page.typed)
     }
 
     /// Returns true to quit.
@@ -735,6 +822,31 @@ impl Tui {
         let Some(page) = &mut self.assistant else { return };
         let asking = self.session.assistant.asking().is_some();
         let busy = self.session.assistant.busy();
+        if let Some(talks) = &mut page.talks {
+            if talks.on_key(key, &mut self.session) {
+                page.talks = None;
+                page.scroll = 0;
+            }
+            return;
+        }
+        if let Some(path) = &mut page.picture {
+            match key {
+                KeyCode::Char(c) => path.push(c),
+                KeyCode::Backspace => _ = path.pop(),
+                KeyCode::Esc => page.picture = None,
+                KeyCode::Enter => {
+                    // A file dropped on a terminal comes in quotes or with escaped spaces.
+                    let path = page.picture.take().unwrap_or_default().trim().trim_matches(['\'', '"']).replace("\\ ", " ");
+                    if path.is_empty() {
+                        self.session.assistant.attached.pop();
+                    } else {
+                        self.session.assistant.attach(move || Picture::load(&tools::expand(&path)));
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match key {
             // The conversation goes on and is there when the page is opened again.
             KeyCode::Esc => self.assistant = None,
@@ -747,7 +859,14 @@ impl Tui {
             KeyCode::Char('n') if asking => self.session.assistant.refuse(),
             KeyCode::Char('s') if busy => self.session.assistant.stop(),
             KeyCode::F(2) if !self.session.assistant.changing() => self.session.assistant.clear(),
+            KeyCode::F(3) => {
+                self.session.assistant.list();
+                page.talks = Some(TalkList { list: ListState::default().with_selected(Some(0)), ..Default::default() });
+            }
             _ if busy => {}
+            KeyCode::F(4) => page.picture = Some(String::new()),
+            // The text stays while a picture is still being read.
+            KeyCode::Enter if self.session.assistant.attaching > 0 => {}
             KeyCode::Enter => {
                 page.scroll = 0;
                 self.session.assistant.send(&page.typed.take());
@@ -767,6 +886,7 @@ impl Tui {
             match item {
                 Item::User(text) => add(text, "> ", plain.bold().fg(rgb(BLUE))),
                 Item::Model(text) => add(text, "", plain),
+                Item::Picture(n) => add(&format!("[{}]", assistant.pictures.get(*n).map_or("picture", |(_, p)| &p.name)), "> ", plain.fg(rgb(BLUE))),
                 Item::Error(text) => add(text, "", plain.red()),
                 Item::Command { call, state, output } => {
                     let (word, style) = match state {
@@ -809,7 +929,7 @@ impl Tui {
         if assistant.items.is_empty() {
             add("Describe in your own words what you need, for example: install PostgreSQL with a 5 GB volume into the namespace shop.\n \n\
 It looks at the cluster by itself. Before any change it shows the command, and you decide.\n\
-What you write and what the commands print is sent to the model named above.", "", plain.dim());
+What you write, your pictures and what the commands print are sent to the model named above.", "", plain.dim());
         }
         lines
     }
@@ -830,7 +950,8 @@ What you write and what the commands print is sent to the model named above.", "
         let field = Constraint::Length(size as u16 + 2);
         let [body, input, footer] = Layout::vertical([Constraint::Fill(1), field, Constraint::Length(1)]).areas(area);
         let lines = self.assistant_lines(body.width.saturating_sub(2) as usize, body.height as usize);
-        let title = format!(" Assistant: {} ", self.session.assistant_name());
+        let name = self.session.assistant.title();
+        let title = format!(" Assistant: {}{}{name} ", self.session.assistant_name(), if name.is_empty() { "" } else { "  ·  " });
         let busy = self.session.assistant.busy();
         let asking = self.session.assistant.asking().is_some();
         let Some(page) = &mut self.assistant else { return };
@@ -838,11 +959,32 @@ What you write and what the commands print is sent to the model named above.", "
         page.scroll = page.scroll.min(lines.len().saturating_sub(height));
         let end = lines.len() - page.scroll;
         f.render_widget(Paragraph::new(lines[end.saturating_sub(height)..end].to_vec()).block(block("").title(title.bold())), body);
-        f.render_widget(Paragraph::new(typed[from..from + size].to_vec()).block(block(" Your request ")), input);
+        let assistant = &self.session.assistant;
+        let mut label = vec![" Your request ".bold()];
+        label.extend(assistant.attached.iter().map(|p| format!("[{}] ", p.name).fg(rgb(BLUE))));
+        if assistant.attaching > 0 {
+            label.push("reading a picture... ".dim());
+        }
+        if !assistant.notice.is_empty() {
+            label.push(format!("{} ", assistant.notice).red());
+        }
+        f.render_widget(Paragraph::new(typed[from..from + size].to_vec()).block(block("").title(Line::from(label))), input);
+        if let Some(path) = &page.picture {
+            // The end of a long path is what is being typed.
+            let skip = path.chars().count().saturating_sub(input.width.saturating_sub(3) as usize);
+            let shown: String = path.chars().skip(skip).chain(['█']).collect();
+            f.render_widget(Clear, input);
+            f.render_widget(Paragraph::new(shown).block(block(" Picture: path of a PNG, JPEG, WebP or GIF file ")), input);
+        }
+        if let Some(talks) = &mut page.talks {
+            talks.draw(f, body, assistant);
+        }
         let hint = match (asking, busy) {
+            _ if page.picture.is_some() => " Enter add  empty: remove the last one  Esc cancel",
+            _ if page.talks.is_some() => " Enter open  r rename  d delete  Esc back",
             (true, _) => " y run  n do not run  PgUp/PgDn scroll  Esc back",
             (_, true) => " s stop  PgUp/PgDn scroll  Esc back, the work goes on",
-            _ => " Enter send  Alt+Enter new line  F2 new conversation  PgUp/PgDn scroll  Esc back",
+            _ => " Enter send  Alt+Enter new line  F2 new  F3 conversations  F4 picture  PgUp/PgDn  Esc back",
         };
         f.render_widget(Line::from(hint).dim(), footer);
     }
@@ -1627,6 +1769,49 @@ mod tests {
         app.settings.editing = Some(String::new());
         app.on_event(Event::Paste("a\nb".into()));
         assert_eq!(app.settings.editing.as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn conversations_are_chosen_renamed_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("mkctl-tui-talks-{}", std::process::id()));
+        let mut app = Tui::new(Session::new(Some("/nonexistent/mkctl.toml".into())));
+        for title in ["First one", "Second one"] {
+            app.session.assistant.keep_in(&dir, title);
+        }
+        app.on_key(KeyCode::Char('a'));
+        app.on_key(KeyCode::F(3));
+        let text = screen(&mut app);
+        assert!(text.contains("● Second one") && text.contains("First one") && text.contains("r rename"), "{text}");
+        app.on_key(KeyCode::Down);
+        app.on_key(KeyCode::Char('r'));
+        app.on_event(Event::Paste("!\n".into()));
+        app.on_key(KeyCode::Enter);
+        let text = screen(&mut app);
+        assert!(text.contains("First one!"), "{text}");
+        app.on_key(KeyCode::Enter);
+        assert_eq!(app.session.assistant.title(), "First one!");
+        assert!(screen(&mut app).contains("> First one"));
+        // Only `y` deletes.
+        app.on_key(KeyCode::F(3));
+        for (key, left) in [('x', 2), ('y', 1)] {
+            app.on_key(KeyCode::Char('d'));
+            assert!(screen(&mut app).contains("with its pictures? y/n"));
+            app.on_event(Event::Paste("y".into()));
+            app.on_key(KeyCode::Char(key));
+            assert_eq!(app.session.assistant.talks.len(), left);
+        }
+        app.on_key(KeyCode::Esc);
+
+        app.on_key(KeyCode::F(4));
+        app.on_event(Event::Paste("'/nonexistent/a b.png'".into()));
+        assert!(screen(&mut app).contains("a b.png"));
+        app.on_key(KeyCode::Enter);
+        while app.session.assistant.attaching > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+            app.session.poll();
+        }
+        assert!(screen(&mut app).contains("cannot read /nonexistent/a b.png"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

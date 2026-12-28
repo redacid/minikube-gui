@@ -1,11 +1,12 @@
 use crate::ai::Model;
-use crate::assistant::{Call, Item, State};
+use crate::assistant::{Call, Item, State, Talk};
 use crate::github;
 use crate::images::{NoImages, human_size};
 use crate::info::Section;
 use crate::nodes::{self, NewNodes, Node};
 use crate::offers::Offers;
 use crate::ops::{Action, MENU, Status};
+use crate::picture::{self, Picture};
 use crate::plan;
 use crate::session::{LineKind, Session, line_kind};
 use crate::settings::{self, Field, Form, GROUPS, Kind, Rgb, addon_hint, file_url, toggle_item};
@@ -14,7 +15,7 @@ use crate::tools::{self, ToolInfo};
 use crate::update;
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align, AtomExt, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, Vec2};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
@@ -38,7 +39,7 @@ const ASSISTANT_INTRO: &str = "Describe in your own words what you need, for exa
   •  Give new clusters 24 GB of memory and switch on the dashboard
 
 It looks at the cluster by itself. Before any change it shows the command, and you decide.
-What you write and what the commands print is sent to the model named above.";
+What you write, your pictures and what the commands print are sent to the model named above.";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -48,6 +49,67 @@ pub enum Page {
     Tools,
     Assistant,
     Settings,
+}
+
+/// What is open and typed on the page of the assistant.
+#[derive(Default)]
+struct Chat {
+    question: String,
+    /// Puts the cursor into the field, once it is drawn: a click elsewhere takes it away first.
+    focus: bool,
+    /// Conversation that gets a new name, and the name.
+    renaming: Option<(String, String)>,
+    /// Conversation the user is asked about.
+    deleting: Option<Talk>,
+    /// Answer of the file dialog while it is open.
+    dialog: Option<Receiver<Vec<PathBuf>>>,
+    /// Picture shown large.
+    large: Option<Picture>,
+    thumbs: Thumbs,
+}
+
+/// Copies of pictures on the graphics card, by where the picture is and by size. They are unpacked in the background.
+#[derive(Default)]
+struct Thumbs(HashMap<(usize, u32), Thumb>);
+
+struct Thumb {
+    /// Keeps its place in memory from being used by another one.
+    _of: Picture,
+    pixels: Receiver<Option<egui::ColorImage>>,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Thumbs {
+    fn get(&mut self, ctx: &egui::Context, picture: &Picture, side: u32) -> Option<egui::TextureHandle> {
+        let key = (std::sync::Arc::as_ptr(&picture.data) as usize, side);
+        if self.0.len() > 200 && !self.0.contains_key(&key) {
+            self.0.clear();
+        }
+        let thumb = self.0.entry(key).or_insert_with(|| {
+            let (tx, pixels) = channel();
+            let (ctx, copy) = (ctx.clone(), picture.clone());
+            std::thread::spawn(move || {
+                let small = copy.small(side).map(|(size, rgba)| egui::ColorImage::from_rgba_unmultiplied(size, &rgba));
+                let _ = tx.send(small);
+                ctx.request_repaint();
+            });
+            Thumb { _of: picture.clone(), pixels, texture: None }
+        });
+        if let Ok(Some(pixels)) = thumb.pixels.try_recv() {
+            thumb.texture = Some(ctx.load_texture("picture", pixels, egui::TextureOptions::LINEAR));
+        }
+        thumb.texture.clone()
+    }
+
+    /// The picture inside `room`, or its name while there is nothing to show. Returns whether it was clicked.
+    fn show(&mut self, ui: &mut Ui, picture: &Picture, room: Vec2) -> bool {
+        let Some(texture) = self.get(ui.ctx(), picture, 480) else {
+            ui.colored_label(MUTED, format!("Picture: {}", picture.name));
+            return false;
+        };
+        let image = egui::Image::new(&texture).fit_to_exact_size(room).maintain_aspect_ratio(true).corner_radius(8);
+        ui.add(image.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&picture.name).clicked()
+    }
 }
 
 /// What is typed and ticked on the images page.
@@ -79,8 +141,7 @@ struct Gui {
     versions: [String; tools::TOOLS.len()],
     /// Answer of the ISO file dialog while it is open.
     iso_dialog: Option<Receiver<PathBuf>>,
-    /// Typed for the assistant.
-    question: String,
+    chat: Chat,
 }
 
 pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
@@ -104,7 +165,7 @@ pub fn run(config: Option<PathBuf>, page: Page) -> Result<()> {
         apply_theme(&cc.egui_ctx);
         let small = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
         let logo = cc.egui_ctx.load_texture("logo", picture, small);
-        let app = Gui { logo, session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), question: String::new(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
+        let app = Gui { logo, session, confirm: None, review: None, page, form, message: None, tab: 0, picks: ImagePicks::default(), chat: Chat::default(), new_nodes: NewNodes::default(), versions: Default::default(), iso_dialog: None };
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
     eframe::run_native("mkctl", options, Box::new(start)).map_err(|e| anyhow!("{e}"))
@@ -189,6 +250,30 @@ fn filled_button(symbol: &str, text: &str, color: Color32) -> egui::Button<'stat
     egui::Button::new((icon(symbol, BACKGROUND), text)).fill(color).stroke(Stroke::NONE)
 }
 
+/// A round button with a drawing around its center.
+fn round_button(ui: &mut Ui, enabled: bool, fill: Color32, text: &str, draw: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    let ink = if fill == BORDER { TEXT } else { BACKGROUND };
+    let (fill, ink) = match enabled {
+        false => (BORDER, MUTED),
+        true if response.hovered() || response.has_focus() => (fill.lerp_to_gamma(Color32::WHITE, 0.25), ink),
+        true => (fill, ink),
+    };
+    let radius = if response.is_pointer_button_down_on() { 15.5 } else { 17.0 };
+    ui.painter().circle_filled(rect.center(), radius, fill);
+    draw(ui.painter(), rect.center(), ink);
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(text) } else { response }
+}
+
+fn lines(painter: &egui::Painter, center: egui::Pos2, color: Color32, lines: &[&[(f32, f32)]]) {
+    let stroke = egui::epaint::PathStroke::new(2.4, color);
+    for line in lines {
+        painter.line(line.iter().map(|(x, y)| center + egui::vec2(*x, *y)).collect(), stroke.clone());
+    }
+}
+
 fn toggle(ui: &mut Ui, on: &mut bool, label: &str, color: Color32) {
     let (rect, mut response) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
     if response.clicked() {
@@ -217,7 +302,7 @@ impl eframe::App for Gui {
         if self.session.changing() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        let busy = self.session.running.is_some() || self.session.assistant.busy() || self.session.status.is_none();
+        let busy = self.session.running.is_some() || self.session.assistant.busy() || self.session.assistant.attaching > 0 || self.session.status.is_none();
         ctx.request_repaint_after(Duration::from_millis(if busy { 100 } else { 1000 }));
     }
 
@@ -835,36 +920,15 @@ impl Gui {
 
     fn assistant_page(&mut self, ui: &mut Ui) {
         let pink = rgb(settings::PINK);
-        let busy = self.session.assistant.busy();
-        let bar = Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(18, 12));
+        self.talk_dialogs(ui.ctx());
+        self.take_pictures(ui);
+        let side = Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(10, 14)).stroke(Stroke::new(1.0, BACKGROUND));
+        egui::Panel::left("talks").resizable(true).default_size(220.0).size_range(160.0..=340.0).frame(side).show(ui, |ui| self.talks(ui));
         // The upper edge can be dragged. The limit leaves room for the conversation in a small window.
-        let highest = (ui.available_height() * 0.6).max(110.0);
-        let panel = egui::Panel::bottom("question").resizable(true).default_size(110.0).size_range(66.0..=highest);
-        panel.frame(bar).show(ui, |ui| {
-            let height = ui.available_height();
-            ui.horizontal_top(|ui| {
-                let enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
-                let hint = "Ask, or say what to do. Shift+Enter for a new line";
-                let size = egui::vec2(ui.available_width() - 110.0, height);
-                let area = egui::ScrollArea::vertical().id_salt("question text").max_width(size.x).max_height(height);
-                let input = area.min_scrolled_height(height).show(ui, |ui| {
-                    let text = egui::TextEdit::multiline(&mut self.question).hint_text(hint).desired_rows(1).return_key(enter);
-                    ui.add(text.margin(Margin::symmetric(10, 7)).desired_width(size.x).min_size(size))
-                });
-                let input = input.inner;
-                let send = input.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-                if busy {
-                    if ui.add(icon_button("⏹", ERROR, "Stop")).clicked() {
-                        self.session.assistant.stop();
-                    }
-                } else if (ui.add_enabled(!self.question.trim().is_empty(), filled_button("➡", "Send", pink)).clicked() || send)
-                    && !self.question.trim().is_empty()
-                {
-                    self.session.assistant.send(&std::mem::take(&mut self.question));
-                    input.request_focus();
-                }
-            });
-        });
+        let highest = (ui.available_height() * 0.6).max(160.0);
+        let panel = egui::Panel::bottom("question").resizable(true).default_size(150.0).size_range(116.0..=highest);
+        let bar = Frame::new().fill(BACKGROUND).inner_margin(Margin { left: 18, right: 18, top: 6, bottom: 14 });
+        panel.frame(bar).show(ui, |ui| self.composer(ui, pink));
         let page = Frame::new().fill(BACKGROUND).inner_margin(Margin::same(18));
         egui::CentralPanel::default().frame(page).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -875,10 +939,7 @@ impl Gui {
                     self.tab = settings::GROUPS.iter().position(|g| g.title == "Assistant").unwrap_or(0);
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let some = !self.session.assistant.items.is_empty();
-                    if ui.add_enabled(some && !self.session.assistant.changing(), icon_button("🗑", MUTED, "New conversation")).clicked() {
-                        self.session.assistant.clear();
-                    }
+                    ui.add(egui::Label::new(RichText::new(self.session.assistant.title()).color(MUTED)).truncate());
                 });
             });
             let mut decision = None;
@@ -893,6 +954,13 @@ impl Gui {
                     match item {
                         Item::User(text) => {
                             card(ui, ACCENT, |ui| _ = ui.label(text));
+                        }
+                        Item::Picture(n) => {
+                            if let Some((_, picture)) = assistant.pictures.get(*n)
+                                && self.chat.thumbs.show(ui, picture, Vec2::new(320.0, 220.0))
+                            {
+                                self.chat.large = Some(picture.clone());
+                            }
                         }
                         Item::Model(text) => {
                             card(ui, pink, |ui| _ = ui.label(text));
@@ -918,6 +986,225 @@ impl Gui {
                 Some(true) => self.session.approve(),
                 Some(false) => self.session.assistant.refuse(),
                 None => {}
+            }
+        });
+    }
+
+    /// The conversations, the open one marked.
+    fn talks(&mut self, ui: &mut Ui) {
+        let free = !self.session.assistant.changing();
+        let new = filled_button("➕", "New conversation", rgb(settings::PINK)).min_size(Vec2::new(ui.available_width(), 36.0));
+        if ui.add_enabled(free, new).clicked() {
+            // An empty one is new already.
+            if !self.session.assistant.items.is_empty() {
+                self.session.assistant.clear();
+            }
+            self.chat.focus = true;
+        }
+        ui.add_space(4.0);
+        let mut open = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+            for talk in self.session.assistant.talks.clone() {
+                if let Some((id, name)) = &mut self.chat.renaming
+                    && *id == talk.id
+                {
+                    let field = ui.add(egui::TextEdit::singleline(name).id_salt("new name").desired_width(f32::INFINITY));
+                    if field.lost_focus() {
+                        // Escape keeps the old name, and so does an empty field.
+                        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !name.trim().is_empty() {
+                            let result = self.session.assistant.rename(id, name);
+                            self.chat_notice(result);
+                        }
+                        self.chat.renaming = None;
+                    } else {
+                        field.request_focus();
+                    }
+                    continue;
+                }
+                let active = talk.id == self.session.assistant.id;
+                // From the right, so that the name gets the room the buttons leave.
+                let right = egui::Layout::right_to_left(Align::Center);
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 32.0), right, |ui| {
+                    let small = |symbol| egui::Button::new(icon(symbol, MUTED)).frame(false).min_size(Vec2::splat(24.0));
+                    let delete = ui.add_enabled(free || !active, small("🗑")).on_hover_text("Delete").clicked();
+                    if ui.add(small("✏")).on_hover_text("Rename").clicked() {
+                        self.chat.renaming = Some((talk.id.clone(), talk.title.clone()));
+                    }
+                    let text = RichText::new(&talk.title).color(if active { ACCENT } else { TEXT });
+                    let fill = if active { tint(ACCENT, 0.18) } else { Color32::TRANSPARENT };
+                    let size = Vec2::new(ui.available_width(), 32.0);
+                    let row = egui::Button::new(text).right_text("").fill(fill).stroke(Stroke::NONE).truncate().min_size(size);
+                    if ui.add_enabled(free, row).on_hover_text(format!("{}\n{}", talk.title, talk.age())).clicked() && !active {
+                        open = Some(talk.id.clone());
+                    }
+                    if delete {
+                        self.chat.deleting = Some(talk);
+                    }
+                });
+            }
+        });
+        if let Some(id) = open {
+            let result = self.session.assistant.open(&id);
+            self.chat_notice(result);
+        }
+    }
+
+    fn chat_notice(&mut self, result: Result<()>) {
+        self.session.assistant.notice = result.err().map(|e| format!("{e:#}")).unwrap_or_default();
+    }
+
+    /// The question before a conversation is deleted, and a picture in its full size.
+    fn talk_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(talk) = &self.chat.deleting {
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::unique("delete talk")).show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.heading("Delete conversation");
+                ui.label(format!("\"{}\" is deleted with its pictures. This cannot be undone.", talk.title));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.add(icon_button("✖", WARN, "Cancel")).clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.add(filled_button("🗑", "Delete", ERROR)).clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+            if modal.should_close() {
+                answer = answer.or(Some(false));
+            }
+            if let Some(yes) = answer
+                && let Some(talk) = self.chat.deleting.take()
+                && yes
+            {
+                let result = self.session.assistant.remove(&talk.id);
+                self.chat_notice(result);
+            }
+        }
+        if let Some(picture) = self.chat.large.clone() {
+            let texture = self.chat.thumbs.get(ctx, &picture, 1600);
+            let modal = egui::Modal::new(egui::Id::unique("large picture")).show(ctx, |ui| match texture {
+                Some(texture) => _ = ui.add(egui::Image::new(&texture).max_size(ctx.content_rect().size() * 0.85)),
+                None => _ = ui.spinner(),
+            });
+            if modal.should_close() || modal.response.clicked() {
+                self.chat.large = None;
+            }
+        }
+    }
+
+    /// Pictures from the file dialog, the clipboard, and dropped on the window.
+    fn take_pictures(&mut self, ui: &Ui) {
+        let mut files = vec![];
+        if let Some(dialog) = &self.chat.dialog {
+            match dialog.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.chat.dialog = None,
+                Ok(chosen) => files = chosen,
+            }
+        }
+        let (dropped, pasted) = ui.input(|i| {
+            let pasted = i.events.iter().filter_map(|e| if let egui::Event::PasteImage(image) = e { Some(image.clone()) } else { None });
+            (i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>(), pasted.collect::<Vec<_>>())
+        });
+        files.extend(dropped);
+        for file in files {
+            self.session.assistant.attach(move || Picture::load(&file));
+        }
+        for image in pasted {
+            self.session.assistant.attach(move || {
+                let rgba = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+                Picture::from_pixels("clipboard", image.width() as u32, image.height() as u32, rgba)
+            });
+        }
+    }
+
+    /// Opens the system file dialog on its own thread, so that the window keeps working.
+    fn open_picture_dialog(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        self.chat.dialog = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new().set_title("Choose pictures").add_filter("Pictures", &picture::TYPES);
+            let _ = tx.send(dialog.pick_files().unwrap_or_default());
+            drop(tx);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The field for a request with its pictures and buttons, all in one frame.
+    fn composer(&mut self, ui: &mut Ui, pink: Color32) {
+        if !self.session.assistant.notice.is_empty() {
+            ui.colored_label(ERROR, &self.session.assistant.notice);
+        }
+        let field = egui::Id::unique("question field");
+        let border = if ui.memory(|m| m.has_focus(field)) { pink } else { BORDER };
+        let frame = Frame::new().fill(CARD).stroke(Stroke::new(1.0, border)).corner_radius(CornerRadius::same(20));
+        frame.inner_margin(Margin { left: 14, right: 8, top: 10, bottom: 8 }).show(ui, |ui| {
+            let assistant = &mut self.session.assistant;
+            if !assistant.attached.is_empty() || assistant.attaching > 0 {
+                let mut remove = None;
+                ui.horizontal(|ui| {
+                    for (i, picture) in assistant.attached.iter().enumerate() {
+                        if self.chat.thumbs.show(ui, picture, Vec2::new(72.0, 44.0)) {
+                            self.chat.large = Some(picture.clone());
+                        }
+                        if ui.add(egui::Button::new(icon("✖", MUTED)).frame(false)).on_hover_text("Remove the picture").clicked() {
+                            remove = Some(i);
+                        }
+                    }
+                    if assistant.attaching > 0 {
+                        ui.spinner();
+                    }
+                });
+                if let Some(i) = remove {
+                    assistant.attached.remove(i);
+                }
+            }
+            let height = (ui.available_height() - 42.0).max(24.0);
+            let width = ui.available_width();
+            let area = egui::ScrollArea::vertical().id_salt("question text").max_height(height).min_scrolled_height(height);
+            let input = area.show(ui, |ui| {
+                let enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+                let text = egui::TextEdit::multiline(&mut self.chat.question).id(field).return_key(enter).desired_rows(1);
+                let text = text.hint_text("Ask, or say what to do").frame(Frame::NONE).desired_width(width - 8.0);
+                ui.add(text.min_size(Vec2::new(width - 8.0, height)))
+            });
+            let input = input.inner;
+            if std::mem::take(&mut self.chat.focus) {
+                input.request_focus();
+            }
+            let enter = input.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+            let mut choose = false;
+            let mut send = false;
+            ui.horizontal(|ui| {
+                let plus: [&[(f32, f32)]; 2] = [&[(-6.0, 0.0), (6.0, 0.0)], &[(0.0, -6.0), (0.0, 6.0)]];
+                let idle = self.chat.dialog.is_none();
+                choose = round_button(ui, idle, BORDER, "Add pictures", |p, center, color| lines(p, center, color, &plus)).clicked();
+                ui.label(RichText::new("Shift+Enter: new line   Ctrl+V: picture from the clipboard").size(11.5).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if self.session.assistant.busy() {
+                        let square = |p: &egui::Painter, center, color| _ = p.rect_filled(egui::Rect::from_center_size(center, Vec2::splat(11.0)), 2.5, color);
+                        if round_button(ui, true, ERROR, "Stop", square).clicked() {
+                            self.session.assistant.stop();
+                        }
+                        return;
+                    }
+                    let assistant = &self.session.assistant;
+                    let ready = assistant.attaching == 0 && (!self.chat.question.trim().is_empty() || !assistant.attached.is_empty());
+                    let arrow: [&[(f32, f32)]; 2] = [&[(0.0, 7.0), (0.0, -6.0)], &[(-5.5, -1.0), (0.0, -6.5), (5.5, -1.0)]];
+                    let clicked = round_button(ui, ready, pink, "Send", |p, center, color| lines(p, center, color, &arrow)).clicked();
+                    send = ready && (clicked || enter);
+                });
+            });
+            if send {
+                self.session.assistant.send(&std::mem::take(&mut self.chat.question));
+                input.request_focus();
+            }
+            if choose {
+                self.open_picture_dialog(ui.ctx());
             }
         });
     }

@@ -10,7 +10,8 @@ It is on the page **Assistant** of the window, under the key `a` in the text int
 ```sh
 mkctl ask                                             # a conversation
 mkctl ask "Why does the pod web not start?"           # one request
-mkctl ask --continue                                  # go on with the conversation of the window
+mkctl ask --image error.png "What does this mean?"    # with a picture
+mkctl ask --continue                                  # go on with the last conversation of the window
 ```
 
 In the window, `Enter` sends the request and `Shift+Enter` starts a new line. Drag the line above the field to make it taller.
@@ -18,7 +19,20 @@ In the text interface a new line is `Alt+Enter` or `Ctrl+J`, and the field grows
 
 The answer appears while the model writes it. Codex gives it only when it is complete.
 
-More examples:
+## Pictures
+
+A screenshot of an error or a photo of a diagram can go with a request, up to 10 at once:
+
+- in the window press **+**, drop files on it, or paste a picture from the clipboard with `Ctrl+V`
+- in the text interface press `F4` and type or paste the path
+- in the terminal add `--image FILE`
+
+PNG, JPEG, WebP and GIF work, of a GIF the first frame. `mkctl` makes large ones smaller and leaves out what the camera wrote into
+the file, such as the place. The model has to understand pictures: those of Claude and Codex do, a local one may not. Like the text,
+a picture is sent again with every request of the conversation.
+
+## Examples
+
 
 - Install PostgreSQL with a 5 GB volume into the namespace shop
 - Install the chart podinfo with helm, two replicas
@@ -64,17 +78,20 @@ told to ignore them, and no change happens without you.
 
 ## What leaves your computer
 
-The provider you chose gets what you write, the names of the settings and what the commands print, up to 12000 characters of
+The provider you chose gets what you write, your pictures, the names of the settings and what the commands print, up to 12000 characters of
 each. That can be logs, environment variables of pods and `mkctl config`. The GitHub token and the key of the API are never in it.
 If nothing may leave your computer, use `openai` with a local server.
 
-## The conversation is kept
+## Conversations are kept
 
-You can close `mkctl` and go on later: the window and the text interface open with the last conversation, every settings file with
-its own. A command that waited for your answer is not run. `mkctl ask` keeps nothing, unless you add `--continue`.
+You can close `mkctl` and go on later: the window and the text interface open with the last conversation. The earlier ones are in
+the list on the left of the window, under `F3` in the text interface and in `mkctl ask --list`. There you open, rename or delete one.
+At first it is named after the beginning of your first request. **New conversation** (`F2`) starts another one and leaves the old one
+in the list. Every settings file has conversations of its own. A command that waited for your answer is not run. `mkctl ask` keeps
+nothing, unless you add `--continue`.
 
-It is in `~/.local/state/mkctl`, in a file only you can read, with what the commands printed. Passwords
-that `mkctl` recognizes are left out: Secrets, values of helm, settings named like a password. What you typed yourself or what
-stands in a log is kept. **New conversation** (`F2` in the
-text interface) deletes it. After you choose another provider, that one gets the whole conversation with your next request, so start
-a new one if it should not.
+They are in `~/.local/state/mkctl`, in files only you can read, with the pictures and what the commands printed. Passwords that
+`mkctl` recognizes are left out: Secrets, values of helm, settings named like a password. What you typed yourself, what a picture
+shows or what stands in a log is kept until you delete the conversation.
+
+After you choose another provider, that one gets the whole conversation with your next request, so start a new one if it should not.

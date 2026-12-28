@@ -37,7 +37,10 @@ These change nothing.
 | `mkctl gui` | Opens the window. `--settings`, `--images`, `--nodes`, `--tools` or `--assistant` choose the page |
 | `mkctl tui` | Opens the text interface |
 | `mkctl ask` | A conversation with the [assistant](assistant.md); `mkctl ask "REQUEST"` answers one request. `--yes` does not count here: it asks before every change |
-| `mkctl ask --continue` | Goes on with the conversation of the window and the text interface. Without it nothing is kept |
+| `mkctl ask --image FILE "REQUEST"` | Sends a picture with the request. Repeat `--image` for more |
+| `mkctl ask --continue` | Goes on with the last conversation of the window and the text interface, `--continue=ID` with another one. Without it nothing is kept |
+| `mkctl ask --list` | Lists the conversations with their IDs |
+| `mkctl ask --rename ID NAME`, `mkctl ask --delete ID` | Gives a conversation another name; deletes it with its pictures |
 | `mkctl ask --models` | Lists the models of the chosen provider, for `ai_model` in the [settings](settings.md#assistant) |
 
 ## Cluster

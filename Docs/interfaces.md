@@ -115,7 +115,8 @@ Type the beginning of a version to filter the list, `Enter` installs the chosen 
 
 Type a request, `Enter` sends it. `Alt+Enter` or `Ctrl+J` starts a new line, arrows, `Home` and `End` move the cursor, and a
 pasted text keeps its lines. `y` runs the command it shows, `n` does not. `s` stops the work, `F2` starts a new
-conversation, `Esc` goes back while the work goes on.
+conversation, `F3` opens the list of them: `Enter` goes on with one, `r` renames, `d` deletes. `F4` adds a picture by its path, an
+empty path removes the last one. `Esc` goes back while the work goes on.
 
 ## Command line
 
