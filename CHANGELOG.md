@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 - 2026-12-28
+
+### Added
+
+- Add the page About with links to the documentation and the source code, and the number of stars on GitHub with a button to add yours
+
 ## 0.3.3 - 2026-12-28
 
 ### Changed
